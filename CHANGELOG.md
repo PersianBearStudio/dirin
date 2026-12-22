@@ -28,8 +28,10 @@ third-party server.
   access to the whole home LAN, optional NAT for routing the guest's traffic.
 - **Idempotent repair**: the same `fix` action reports "nothing changed" when
   the system already matches, so it is safe to call every minute.
-- **Persian GUI** with live status (public IP, tunnel, last handshake), a
+- **Bilingual GUI** with live status (public IP, tunnel, last handshake), a
   one-click copy of the share code, settings for port, MTU, DNS and LAN sharing.
+  English is the default; Persian is one switch away and turns the window right
+  to left. The whole window is rebuilt in place, so nothing needs a restart.
 - **Windows client** (`Dirin-Client.ps1`) that accepts a share code or a plain
   address, installs WireGuard via winget when missing, updates a running tunnel
   in place with `wg set`, and reports the first handshake. Includes `-Status`
