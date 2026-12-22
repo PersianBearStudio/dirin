@@ -21,6 +21,7 @@ import urllib.request
 from dataclasses import dataclass, field
 
 from . import paths
+from .i18n import t
 
 _IPV4 = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
 
@@ -65,7 +66,13 @@ class PublicAddress:
 
     @property
     def agree(self) -> int:
-        return max(self.votes.values(), default=0) if self.votes else 0
+        """How many witnesses picked the same address, i.e. the winning count."""
+        if not self.votes:
+            return 0
+        counts: dict[str, int] = {}
+        for value in self.votes.values():
+            counts[value] = counts.get(value, 0) + 1
+        return max(counts.values())
 
     @property
     def total(self) -> int:
@@ -192,13 +199,13 @@ def public_address(iface: str = "", timeout: int = 6) -> PublicAddress:
             counts[value] = counts.get(value, 0) + 1
 
     if not counts:
-        result.error = "هیچ منبعی جواب نداد (اینترنت یا DNS در دسترس نیست)"
+        result.error = t("No source answered (internet or DNS is unavailable)")
         return result
     # Highest vote count; on a tie keep the address more witnesses agree on,
     # which is the same thing, so sort deterministically.
     result.ip = max(counts, key=lambda ip: (counts[ip], ip))
     if counts[result.ip] < max(2, (len(result.votes) + 1) // 2):
-        result.error = "منابع با هم اختلاف داشتند؛ نتیجه قابل اعتماد نیست"
+        result.error = t("Sources disagreed; the result is not reliable")
     return result
 
 

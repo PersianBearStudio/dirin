@@ -17,6 +17,8 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .i18n import t
+
 WG_DIR = Path("/etc/wireguard")
 SYSCTL_FILE = Path("/etc/sysctl.d/99-dirin.conf")
 UNIT_NAME = "dirin-watch.service"
@@ -202,7 +204,7 @@ def fix(plan: dict) -> list[Step]:
         config.write_text(desired, encoding="utf-8")
         config.chmod(0o600)
     steps.append(
-        Step("config", True, f"{config} " + ("به‌روز شد" if changed else "بدون تغییر"), changed)
+        Step("config", True, f"{config} " + (t("updated") if changed else t("unchanged")), changed)
     )
 
     # 3. ip forwarding, persisted ----------------------------------------
@@ -215,9 +217,9 @@ def fix(plan: dict) -> list[Step]:
             encoding="utf-8",
         )
         run(["sysctl", "--system"], timeout=30)
-        steps.append(Step("forwarding", True, "net.ipv4.ip_forward = 1 (ذخیره‌شده)", True))
+        steps.append(Step("forwarding", True, t("net.ipv4.ip_forward = 1 (saved)"), True))
     else:
-        steps.append(Step("forwarding", True, "ip forwarding از قبل روشن است", False))
+        steps.append(Step("forwarding", True, t("ip forwarding is already on"), False))
 
     # 4. firewall ---------------------------------------------------------
     steps.extend(_firewall(plan, iface, port))
@@ -227,9 +229,9 @@ def fix(plan: dict) -> list[Step]:
     if not enabled:
         log(f"enabling {service} ...")
         run(["systemctl", "enable", service], timeout=60)
-        steps.append(Step("service", True, f"{service} در بوت فعال شد", True))
+        steps.append(Step("service", True, t("{service} enabled at boot").format(service=service), True))
     else:
-        steps.append(Step("service", True, f"{service} از قبل فعال است", False))
+        steps.append(Step("service", True, t("{service} is already enabled").format(service=service), False))
 
     active = run(["systemctl", "is-active", service])[0] == 0
     if changed or not active:
@@ -240,12 +242,12 @@ def fix(plan: dict) -> list[Step]:
             Step(
                 "tunnel",
                 active,
-                "تونل بالاست" if active else f"اجرا نشد: {out.strip()[-300:]}",
+                t("The tunnel is up") if active else t("Did not start: {reason}").format(reason=out.strip()[-300:]),
                 True,
             )
         )
     else:
-        steps.append(Step("tunnel", True, "تونل از قبل بالاست", False))
+        steps.append(Step("tunnel", True, t("The tunnel was already up"), False))
 
     # 6. the background watcher ------------------------------------------
     steps.append(_watcher())
@@ -278,10 +280,10 @@ def _firewall(plan: dict, iface: str, port: str) -> list[Step]:
             )
             changed = rc == 0
             steps.append(
-                Step("firewall", changed, f"udp/{port} در منطقه‌ی public باز شد", changed)
+                Step("firewall", changed, t("udp/{port} opened in zone public").format(port=port), changed)
             )
         else:
-            steps.append(Step("firewall", True, f"udp/{port} از قبل باز است", False))
+            steps.append(Step("firewall", True, t("udp/{port} was already open").format(port=port), False))
 
         # Services on this machine (localhost sites), reached through the tunnel.
         run(
@@ -319,7 +321,7 @@ def _firewall(plan: dict, iface: str, port: str) -> list[Step]:
                 )
                 changed = True
             steps.append(
-                Step("lan-access", True, "دسترسی به کل شبکه‌ی خانه باز است", changed)
+                Step("lan-access", True, t("The whole home network is reachable"), changed)
             )
 
         if route_all:
@@ -341,7 +343,7 @@ def _firewall(plan: dict, iface: str, port: str) -> list[Step]:
                 timeout=20,
             )
             steps.append(
-                Step("nat", True, "ترافیک کل اینترنت از این سیستم رد می‌شود", changed)
+                Step("nat", True, t("All internet traffic is routed through this machine"), changed)
             )
 
         if changed:
@@ -349,7 +351,7 @@ def _firewall(plan: dict, iface: str, port: str) -> list[Step]:
         return steps
 
     # No firewalld: fall back to plain nft/iptables only if nothing manages it.
-    steps.append(Step("firewall", True, "مدیر فایروال شناخته‌شده‌ای پیدا نشد؛ رد شد", False))
+    steps.append(Step("firewall", True, t("No known firewall manager found; skipped"), False))
     return steps
 
 
@@ -385,7 +387,7 @@ def _watcher() -> Step:
     for name in (UNIT_NAME, "dirin-watch.timer"):
         src = source / name
         if not src.is_file():
-            return Step("watcher", True, f"{name} پیدا نشد؛ رد شد", False)
+            return Step("watcher", True, t("{name} not found; skipped").format(name=name), False)
         text = src.read_text(encoding="utf-8")
         text = text.replace("@DIRIN_DIR@", str(project)).replace("@DIRIN_USER@", user)
         target = unit_dir / name
@@ -409,13 +411,13 @@ def _watcher() -> Step:
         if rc != 0:
             run(["systemctl", "enable", name], timeout=30)
             changed = True
-            enabled_note = "فعال شد"
+            enabled_note = t("enabled")
     if changed:
         # Restart the timer so a changed interval takes effect.
         run(["systemctl", "restart", "dirin-watch.timer"], timeout=30)
     return Step(
         "watcher",
         True,
-        "رصد IP در پس‌زمینه " + (enabled_note or ("به‌روز شد" if changed else "فعال است")),
+        t("Background IP watching ") + (enabled_note or (t("refreshed") if changed else t("is active"))),
         changed,
     )

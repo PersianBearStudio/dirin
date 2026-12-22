@@ -406,7 +406,12 @@ These are planned, not implemented:
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Copyright (c) 2026 PersianBear Studio.
+GPL-3.0-or-later. See [LICENSE](LICENSE). Copyright (c) 2026 PersianBear Studio.
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. It comes with no warranty, to the extent permitted by law.
 
 ---
 
@@ -509,6 +514,10 @@ firewalld کار برنامه است، اما فوروارد کردن پورت �
 
 ### مجوز
 
-MIT. فایل [LICENSE](LICENSE) را ببینید. حق نشر ۲۰۲۶، PersianBear Studio.
+GPL-3.0-or-later. فایل [LICENSE](LICENSE) را ببینید. حق نشر ۲۰۲۶، PersianBear Studio.
+
+این برنامه نرم‌افزار آزاد است: می‌توانی آن را تحت شرایط پروانهٔ عمومی همگانی گنو
+(GNU GPL) که بنیاد نرم‌افزار آزاد منتشر کرده، بازتوزیع یا تغییر دهی؛ نسخهٔ ۳ یا
+هر نسخهٔ بالاتر. بدون هیچ ضمانتی، تا حدی که قانون اجازه دهد.
 
 </div>

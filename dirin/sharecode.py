@@ -33,6 +33,8 @@ import ipaddress
 import re
 import struct
 
+from .i18n import t
+
 PREFIX = "D1"
 VERSION = 1
 
@@ -53,7 +55,7 @@ class ShareCodeError(ValueError):
 def _mac_key(host_public_key: str) -> bytes:
     key = host_public_key.strip().encode()
     if not key:
-        raise ShareCodeError("the host public key is needed to build a code")
+        raise ShareCodeError(t("The host public key is needed to build a code"))
     return hashlib.sha256(b"dirin-share-v1|" + key).digest()
 
 
@@ -72,7 +74,7 @@ def _b32_decode(text: str, size: int) -> bytes:
         try:
             number = (number << 5) | _DECODE[char.upper()]
         except KeyError as exc:
-            raise ShareCodeError(f"«{char}» در کد مجاز نیست") from exc
+            raise ShareCodeError(t("A wrong character was caught: {char}").format(char=char)) from exc
     return number.to_bytes(size, "big")
 
 
@@ -98,9 +100,9 @@ def encode(endpoint: str, port: int, host_public_key: str) -> str:
     try:
         address = ipaddress.IPv4Address(host)
     except ipaddress.AddressValueError as exc:
-        raise ShareCodeError(f"«{host}» یک IPv4 معتبر نیست") from exc
+        raise ShareCodeError(t("«{host}» is not a valid IPv4 address").format(host=host)) from exc
     if not 0 < port < 65536:
-        raise ShareCodeError("port out of range")
+        raise ShareCodeError(t("port out of range"))
 
     body = address.packed + struct.pack(">H", port)
     mac = hmac.new(_mac_key(host_public_key), body, hashlib.sha256).digest()[:4]
@@ -112,11 +114,11 @@ def decode(code: str, host_public_key: str) -> tuple[str, int]:
     """Return (ip, port). Raises ShareCodeError with a reason a human can act on."""
     raw = normalise(code)
     if not raw.upper().startswith(PREFIX):
-        raise ShareCodeError("کد باید با D1 شروع شود")
+        raise ShareCodeError(t("The code must start with D1"))
     payload = raw[len(PREFIX) :]
     if len(payload) != 16:
         raise ShareCodeError(
-            f"طول کد باید ۱۶ نویسه باشد (الان {len(payload)} نویسه است)"
+            t("The code must be 16 characters (it has {count})").format(count=len(payload))
         )
     data = _b32_decode(payload, 10)
     body, mac = data[:6], data[6:]
@@ -125,7 +127,7 @@ def decode(code: str, host_public_key: str) -> tuple[str, int]:
     expected = hmac.new(_mac_key(host_public_key), body, hashlib.sha256).digest()[:4]
     if not hmac.compare_digest(mac, expected):
         raise ShareCodeError(
-            "کد با این تونل هم‌خوان نیست: یا اشتباه تایپ شده یا مال سیستم دیگری است"
+            t("The code does not match this tunnel: mistyped or from another machine")
         )
     return str(ipaddress.IPv4Address(packed)), port
 
@@ -138,7 +140,7 @@ def parse_endpoint(text: str, host_public_key: str) -> tuple[str, int | None]:
     """Accept a share code, a bare IP or `ip:port` and return (ip, port|None)."""
     value = text.strip()
     if not value:
-        raise ShareCodeError("چیزی وارد نشده")
+        raise ShareCodeError(t("Nothing was entered"))
     if looks_like_code(value) or normalise(value).startswith(PREFIX):
         return decode(value, host_public_key)
     host, _, tail = value.partition(":")
@@ -146,7 +148,7 @@ def parse_endpoint(text: str, host_public_key: str) -> tuple[str, int | None]:
         ipaddress.IPv4Address(host.strip())
     except ipaddress.AddressValueError as exc:
         raise ShareCodeError(
-            "یک کد D1-… یا آدرس IPv4 (مثل 188.211.49.34) وارد کن"
+            t("Enter a D1-… code or an IPv4 address (like 188.211.49.34)")
         ) from exc
     port = int(tail) if tail.isdigit() and 0 < int(tail) < 65536 else None
     return host.strip(), port

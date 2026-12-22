@@ -38,7 +38,11 @@ DEFAULTS: dict[str, dict[str, str]] = {
         "interval": "60",
     },
     "peer": {
-        "name": "دوست",
+        "name": "Friend",
+    },
+    "ui": {
+        # English is the default; Persian is one switch away in Settings.
+        "language": "en",
     },
 }
 
@@ -65,7 +69,9 @@ class Settings:
     # watch
     interval: int = 60
     # peer
-    peer_name: str = "دوست"
+    peer_name: str = "Friend"
+    # interface
+    language: str = "en"
     router_password: str = field(default="", repr=False)
 
     # ------------------------------------------------------------------ load
@@ -100,7 +106,8 @@ class Settings:
             router_wan_interface=text("router", "wan_interface"),
             manage_router=flag("router", "manage"),
             interval=max(15, number("watch", "interval", 60)),
-            peer_name=ini.get("peer", "name", "دوست"),
+            peer_name=ini.get("peer", "name", "Friend"),
+            language=ini.get("ui", "language", DEFAULTS["ui"]["language"]),
         )
         settings.router_password = Ini.load(paths.SECRETS_FILE).get(
             "router", "password", ""
@@ -140,6 +147,7 @@ class Settings:
         )
         ini.update("watch", {"interval": str(self.interval)})
         ini.update("peer", {"name": self.peer_name})
+        ini.update("ui", {"language": self.language})
         paths.ensure_config_dir()
         ini.save(paths.SETTINGS_FILE)
 

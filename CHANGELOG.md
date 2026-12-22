@@ -34,8 +34,8 @@ third-party server.
   address, installs WireGuard via winget when missing, updates a running tunnel
   in place with `wg set`, and reports the first handshake. Includes `-Status`
   and `-Remove`.
-- **One-command published release**: MIT licence, CI running the test suite on
-  Python 3.11 and 3.12.
+- **One-command published release**: GPL-3.0-or-later licence, CI running the
+  test suite on Python 3.11 and 3.12.
 
 ### Known limitations
 

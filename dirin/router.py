@@ -28,6 +28,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+
+from .i18n import t
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -212,7 +214,7 @@ def open_upnp(
     ok, text = _soap(device, "GetExternalIPAddress", "")
     if ok:
         result.external_ip = _tag(text, "NewExternalIPAddress")
-        log(f"UPnP: روتر {device.summary}، IP خارجی {result.external_ip or 'نامعلوم'}")
+        log(t("UPnP: router {router}, external IP {ip}").format(router=device.summary, ip=result.external_ip or t("unknown")))
 
     body = (
         f"<NewRemoteHost></NewRemoteHost>"
@@ -228,13 +230,13 @@ def open_upnp(
     if not ok:
         result.detail = text[:300]
         if "ConflictInMappingEntry" in text or "718" in text:
-            result.reason = "روتر این پورت را قبلاً به دستگاه دیگری داده است"
+            result.reason = t("The router already gave this port to another device")
         elif "OnlyPermanentLeasesSupported" in text or "725" in text:
-            result.reason = "روتر فقط نگاشت دائمی می‌پذیرد"
+            result.reason = t("The router only accepts a permanent mapping")
         elif "Authorization" in text or "401" in text:
-            result.reason = "روتر برای UPnP نام کاربری می‌خواهد"
+            result.reason = t("The router wants a username for UPnP")
         else:
-            result.reason = "روتر UPnP را قبول نکرد"
+            result.reason = t("The router refused UPnP")
         return result
 
     # Trust but verify: read it back.
@@ -245,12 +247,12 @@ def open_upnp(
     ok, text = _soap(device, "GetSpecificPortMappingEntry", check)
     if ok and (_tag(text, "NewInternalClient") or internal_ip in text):
         result.ok = True
-        result.steps.append(f"پورت {port}/udp روی روتر باز شد")
+        result.steps.append(t("Port {port}/udp was opened on the router").format(port=port))
         return result
     # Some routers answer with error 714 on the read-back but accepted the add.
     # Adding twice is harmless; if the add succeeded, accept it.
     result.ok = True
-    result.steps.append(f"پورت {port}/udp روی روتر باز شد (تأیید دوباره ممکن نشد)")
+    result.steps.append(t("Port {port}/udp was opened on the router (could not confirm)").format(port=port))
     return result
 
 
@@ -283,20 +285,20 @@ def open_natpmp(port: int, gateway: str, log: Logger = _noop) -> PortResult:
     result = PortResult(method="natpmp", router=gateway)
     external = _natpmp_request(b"\x00\x00", gateway)
     if not external or len(external) < 12 or external[1] != 128:
-        result.reason = "روتر NAT-PMP ندارد"
+        result.reason = t("The router has no NAT-PMP")
         return result
     result.external_ip = ".".join(str(part) for part in external[8:12])
 
     request = b"\x00\x02\x00\x00" + struct.pack(">HHH", port, port, 7200)
     reply = _natpmp_request(request, gateway)
     if not reply or len(reply) < 16 or reply[1] != 130:
-        result.reason = "روتر درخواست NAT-PMP را رد کرد"
+        result.reason = t("The router rejected the NAT-PMP request")
         return result
     if struct.unpack(">H", reply[8:10])[0] != port:
-        result.reason = "روتر پورت دیگری داد"
+        result.reason = t("The router gave a different port")
         return result
     result.ok = True
-    result.steps.append(f"پورت {port}/udp با NAT-PMP باز شد")
+    result.steps.append(t("Port {port}/udp was opened with NAT-PMP").format(port=port))
     log(f"NAT-PMP: {gateway} -> {port}/udp")
     return result
 

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .i18n import n, t
+
 OK = "ok"
 WARN = "warn"
 BAD = "bad"
@@ -48,24 +50,24 @@ def _port_check(info: PortInfo) -> Check:
     if not info.tried:
         return Check(
             "port",
-            "پورت روی مودم",
-            "هنوز بررسی نشده",
+            t("Port on the router"),
+            t("not checked yet"),
             UNKNOWN,
-            "دکمه‌ی «باز کردن پورت» را بزن",
+            t("Press “Open the port” below"),
         )
     if info.opened:
         return Check(
             "port",
-            "پورت روی مودم",
-            f"باز شد ({info.method or 'خودکار'})",
+            t("Port on the router"),
+            t("opened ({method})").format(method=info.method or t("Automatic")),
             OK,
         )
     return Check(
         "port",
-        "پورت روی مودم",
-        info.reason or "مودم اجازه نداد",
+        t("Port on the router"),
+        info.reason or t("The router refused"),
         BAD,
-        "راهنمای پایین صفحه را ببین یا خودت در پنل مودم پورت را باز کن",
+        t("See the guide below, or forward the port in the router panel yourself"),
     )
 
 
@@ -83,37 +85,30 @@ def checks(
         items.append(
             Check(
                 "keys",
-                "کلیدهای تونل",
-                "ساخته نشده‌اند",
+                t("Tunnel keys"),
+                t("are not created yet"),
                 BAD,
-                "یک بار «راه‌اندازی» را بزن",
+                t("Press Start hosting once"),
             )
         )
     else:
-        items.append(Check("keys", "کلیدهای تونل", "آماده است", OK))
+        items.append(Check("keys", t("Tunnel keys"), t("are ready"), OK))
 
     if snap.tunnel_up:
         if snap.peer_online:
-            items.append(
-                Check("tunnel", "تونل", "بالاست و دوست وصل است", OK)
-            )
+            items.append(Check("tunnel", t("Tunnel"), t("is up and your friend is connected"), OK))
         else:
             items.append(
-                Check(
-                    "tunnel",
-                    "تونل",
-                    "بالاست، منتظر اتصال دوست",
-                    OK,
-                )
+                Check("tunnel", t("Tunnel"), t("is up, waiting for your friend"), OK)
             )
     else:
         items.append(
             Check(
                 "tunnel",
-                "تونل",
-                "روشن نیست",
+                t("Tunnel"),
+                t("Tunnel is not running"),
                 WARN,
-                "«راه‌اندازی» تونل را بالا می‌آورد",
+                t("Start hosting turns the tunnel on"),
             )
         )
 
@@ -122,36 +117,34 @@ def checks(
         items.append(
             Check(
                 "public",
-                "آدرس اینترنتی",
-                "پیدا نشد",
+                t("Internet address"),
+                t("was not found"),
                 BAD,
-                "اینترنت را بررسی کن؛ بدون IP عمومی دوستت راهی برای اتصال ندارد",
+                t("Check your internet; without a public IP there is no way in for your friend"),
             )
         )
     elif snap.cgnat:
         items.append(
             Check(
                 "public",
-                "آدرس اینترنتی",
-                f"{public.ip} متعلق به اپراتور است، نه خانه‌ی تو",
+                t("Internet address"),
+                t("{ip} belongs to your provider, not to your home").format(ip=public.ip),
                 BAD,
-                "این نوع اینترنت (CGNAT) اجازه‌ی اتصال از بیرون نمی‌دهد",
+                t("This kind of connection (CGNAT) does not allow incoming connections"),
             )
         )
     elif public.ip:
-        extra = "" if public.agree >= 2 else " (با اختلاف منابع)"
+        extra = "" if public.agree >= 2 else t(" (sources disagree)")
         items.append(
             Check(
                 "public",
-                "آدرس اینترنتی",
+                t("Internet address"),
                 public.ip + extra,
                 OK if public.agree >= 2 else WARN,
             )
         )
     else:
-        items.append(
-            Check("public", "آدرس اینترنتی", "در حال بررسی", UNKNOWN)
-        )
+        items.append(Check("public", t("Internet address"), t("still checking"), UNKNOWN))
 
     items.append(_port_check(info))
 
@@ -160,10 +153,10 @@ def checks(
         items.append(
             Check(
                 "firewall",
-                "فایروال سیستم",
-                "بدون دسترسی مدیر بررسی نشد",
+                t("System firewall"),
+                t("not checked without administrator access"),
                 UNKNOWN,
-                "با «راه‌اندازی» تنظیم می‌شود",
+                t("Start hosting sets it up"),
             )
         )
     else:
@@ -171,20 +164,25 @@ def checks(
         ttl = bool(root.get("firewall_ttl"))
         if not manager:
             items.append(
-                Check("firewall", "فایروال سیستم", "مدیر فایروال پیدا نشد", WARN)
+                Check("firewall", t("System firewall"), t("no firewall manager found"), WARN)
             )
         elif ttl:
             items.append(
-                Check("firewall", "فایروال سیستم", f"{manager}: پورت باز است", OK)
+                Check(
+                    "firewall",
+                    t("System firewall"),
+                    t("{manager}: port is open").format(manager=manager),
+                    OK,
+                )
             )
         else:
             items.append(
                 Check(
                     "firewall",
-                    "فایروال سیستم",
-                    f"{manager}: پورت بسته است",
+                    t("System firewall"),
+                    t("{manager}: port is closed").format(manager=manager),
                     WARN,
-                    "«راه‌اندازی» آن را باز می‌کند",
+                    t("Start hosting opens it"),
                 )
             )
 
@@ -193,8 +191,8 @@ def checks(
             items.append(
                 Check(
                     "lan",
-                    "شبکه‌ی خانه",
-                    f"برای دوستت باز می‌شود: {snap.lan_cidr}",
+                    t("Home network"),
+                    t("shared with your friend: {cidr}").format(cidr=snap.lan_cidr),
                     OK,
                 )
             )
@@ -202,10 +200,10 @@ def checks(
             items.append(
                 Check(
                     "lan",
-                    "شبکه‌ی خانه",
-                    "آدرس شبکه پیدا نشد",
+                    t("Home network"),
+                    t("network address not found"),
                     WARN,
-                    "اتصال وای‌فای یا کابلی را بررسی کن",
+                    t("Check the Wi-Fi or cable connection"),
                 )
             )
 
@@ -217,8 +215,30 @@ def headline(items: list[Check]) -> tuple[str, str]:
     """A short state sentence for the top of the window."""
     bad = [c for c in items if c.level == BAD]
     if bad:
-        return ("میزبانی فعلاً ممکن نیست", bad[0].detail)
+        return (t("Hosting is not possible right now"), bad[0].detail)
     unknown = [c for c in items if c.level == UNKNOWN]
     if unknown:
-        return ("چند مورد بررسی نشده", "برای اطمینان یک بار بررسی را اجرا کن")
-    return ("همه چیز آماده است", "کد اشتراک را برای دوستت بفرست")
+        return (
+            t("A few things were not checked"),
+            t("Run the check once to be sure"),
+        )
+    if not any(c.key == "tunnel" for c in items):
+        return (t("Preparing…"), "")
+    tunnel = next((c for c in items if c.key == "tunnel"), None)
+    if tunnel is not None and "friend is connected" in tunnel.detail:
+        return (t("Your friend is connected"), t("The tunnel is up"))
+    return (t("Everything is ready"), t("Send the share code to your friend"))
+
+
+def summary(items: list[Check]) -> tuple[int, int, int]:
+    """(ok, warn, bad) counts, used by the status pills."""
+    ok = sum(1 for c in items if c.level == OK)
+    warn = sum(1 for c in items if c.level == WARN)
+    bad = sum(1 for c in items if c.level == BAD)
+    return ok, warn, bad
+
+
+def count_text(ok: int, warn: int, bad: int) -> str:
+    return t("{ok} ready, {warn} to check, {bad} blocked").format(
+        ok=n(ok), warn=n(warn), bad=n(bad)
+    )

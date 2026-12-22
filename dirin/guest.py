@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import netinfo, paths, sharecode
+from .i18n import t
 from .settings import Settings
 
 Logger = Callable[[str], None]
@@ -142,10 +143,10 @@ def inspect_config(text: str) -> ImportResult:
     missing = [key for key in ("privatekey", "address", "publickey") if not values.get(key)]
     if missing:
         names = "، ".join(missing)
-        return ImportResult(reason=f"این فایل کامل نیست؛ این‌ها را ندارد: {names}")
+        return ImportResult(reason=t("This file is incomplete; missing: {names}").format(names=names))
     endpoint = values.get("endpoint", "")
     if not endpoint:
-        return ImportResult(reason="فایل endpoint ندارد؛ آدرس میزبان را با کد وارد کن")
+        return ImportResult(reason=t("The file has no endpoint; enter the host address with a code"))
     host, _, tail = endpoint.rpartition(":")
     if not host:
         host, tail = endpoint, ""
@@ -162,7 +163,7 @@ def load_config_file(path: Path) -> ImportResult:
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
-        return ImportResult(reason=f"خواندن فایل ممکن نشد: {exc}")
+        return ImportResult(reason=t("Could not read the file: {reason}").format(reason=exc))
     return inspect_config(text)
 
 
@@ -198,7 +199,7 @@ def parse_input(text: str, expected_host_public: str = "") -> ImportResult:
     """
     value = (text or "").strip()
     if not value:
-        return ImportResult(reason="چیزی وارد نشده")
+        return ImportResult(reason=t("Nothing was entered"))
     if "[interface]" in value.lower():
         return inspect_config(value)
 
@@ -207,7 +208,7 @@ def parse_input(text: str, expected_host_public: str = "") -> ImportResult:
         if not expected_host_public:
             return ImportResult(
                 reason=(
-                    "کد فقط آدرس را دارد. کلید عمومی میزبان یا فایل کانفیگش را هم لازم داری."
+                    t("The code only carries the address. You also need the host public key or their config file.")
                 )
             )
         try:
@@ -256,7 +257,7 @@ def _write_temp(text: str) -> Path:
 def install_config(text: str, log: Logger = _noop) -> bool:
     """Bring the given wg-quick config up through the root helper."""
     if not shutil.which("wg-quick"):
-        log("wg-quick نصب نیست؛ WireGuard را با ‎sudo apt install wireguard‎ نصب کن")
+        log(t("wg-quick is not installed; install WireGuard with sudo apt install wireguard"))
         return False
     checked = inspect_config(text)
     if not checked.ok:
@@ -293,9 +294,9 @@ def install_config(text: str, log: Logger = _noop) -> bool:
         except OSError:
             pass
     if code != 0:
-        log(f"بالا آمدن تونل ممکن نشد: {out.strip()[-300:]}")
+        log(t("Could not bring the tunnel up: {reason}").format(reason=out.strip()[-300:]))
         return False
-    log("تونل مهمان بالاست")
+    log(t("The guest tunnel is up"))
     return True
 
 
@@ -305,7 +306,7 @@ def stop_tunnel(log: Logger = _noop) -> bool:
         code, _ = _pkexec(["pkexec", sys.executable or "python3", str(helper), "down"])
     else:
         code, _ = _pkexec(["pkexec", "wg-quick", "down", GUEST_IFACE])
-    log("تونل مهمان پایین آمد" if code == 0 else "تونل مهمان روشن نبود")
+    log(t("The guest tunnel came down") if code == 0 else t("The guest tunnel was not running"))
     return code == 0
 
 

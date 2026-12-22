@@ -188,3 +188,16 @@ def test_normalise_ignores_comments_and_order() -> None:
 def test_json_payload_is_plain() -> None:
     plan = {"host_private": "secret", "port": 1}
     assert json.loads(json.dumps(plan))["port"] == 1
+
+
+def test_public_address_agree_counts_votes() -> None:
+    from dirin import netinfo
+
+    addr = netinfo.PublicAddress(ip="1.2.3.4")
+    assert addr.agree == 0
+    addr.votes = {"a": "1.2.3.4", "b": "1.2.3.4", "c": "5.6.7.8"}
+    assert addr.agree == 2
+    assert addr.total == 3
+    addr.votes = {"a": "9.9.9.9", "b": "9.9.9.9"}
+    assert addr.agree == 2
+

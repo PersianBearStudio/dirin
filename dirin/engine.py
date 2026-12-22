@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import netinfo, paths, sharecode
+from .i18n import t
 from .settings import Settings
 from .state import State
 
@@ -106,7 +107,7 @@ def run_root(
         raise RootUnavailable(f"the root helper is missing: {helper}")
     method = escalation_method()
     if method == "":
-        raise RootUnavailable("نه pkexec و نه sudo در دسترس نیست")
+        raise RootUnavailable(t("Neither pkexec nor sudo is available"))
 
     fd, plan_path = tempfile.mkstemp(prefix="dirin-plan-", suffix=".json")
     os.close(fd)
@@ -120,7 +121,7 @@ def run_root(
             argv, stdin = ["pkexec", *base], None
         else:
             if password is None:
-                raise RootUnavailable("رمز sudo لازم است")
+                raise RootUnavailable(t("A sudo password is required"))
             argv, stdin = ["sudo", "-S", "-p", "", *base], password + "\n"
 
         try:
@@ -192,13 +193,13 @@ def refresh_endpoint(settings: Settings, state: State, log: Logger = _noop) -> b
     local = netinfo.local_net()
     result = public_ip(local.iface)
     if not result.ip:
-        log(f"IP عمومی پیدا نشد: {result.error}")
+        log(t("Public IP not found: {reason}").format(reason=result.error))
         return False
     if result.error:
-        log(f"هشدار: {result.error} ({result.votes})")
+        log(t("Warning: {reason} ({votes})").format(reason=result.error, votes=result.votes))
     if state.note_endpoint(result.ip):
         state.save()
-        log(f"IP عمومی تغییر کرد: {result.ip}")
+        log(t("Public IP changed: {ip}").format(ip=result.ip))
         return True
     return False
 
@@ -233,7 +234,7 @@ def snapshot(
         try:
             snap.code = sharecode.encode(host, settings.port, state.host_public)
         except sharecode.ShareCodeError as exc:
-            log(f"ساخت کد اشتراک نشد: {exc}")
+            log(t("Could not build the share code: {reason}").format(reason=exc))
 
     snap.tunnel_up = netinfo.tunnel_running(settings.interface)
     for peer in netinfo.peer_handshake(settings.interface):
@@ -287,7 +288,7 @@ def apply(
         except RootUnavailable as exc:
             result.ok = False
             result.error = str(exc)
-            log(f"دسترسی root نشد: {exc}")
+            log(t("No root access: {reason}").format(reason=exc))
             root = None
         if root is not None:
             result.ok = result.ok and root.ok
@@ -297,24 +298,24 @@ def apply(
                 result.error = result.error or root.error
     else:
         result.ok = False
-        result.error = "no way to run as root on this system"
+        result.error = t("No way to run as root on this system")
         log(result.error)
 
     host_path, peer_path = state.write_configs(settings)
-    log(f"کانفیگ میزبان: {host_path}")
-    log(f"کانفیگ دوست: {peer_path}")
+    log(t("Host config: {path}").format(path=host_path))
+    log(t("Friend config: {path}").format(path=peer_path))
 
     if state.endpoint:
         try:
             result.code = sharecode.encode(state.endpoint, settings.port, state.host_public)
         except sharecode.ShareCodeError as exc:
-            log(f"کد ساخته نشد: {exc}")
+            log(t("Could not create the code: {reason}").format(reason=exc))
 
     if build_bundle and state.endpoint:
         try:
             result.bundle = build_client_bundle(settings, state, log=log)
         except (OSError, ValueError) as exc:
-            log(f"ساخت بسته نشد: {exc}")
+            log(t("Building the Windows package failed: {reason}").format(reason=exc))
     return result
 
 
@@ -327,7 +328,7 @@ def change_endpoint(
     state.note_endpoint(new_ip)
     state.save()
     state.write_configs(settings)
-    log(f"endpoint دستی روی {new_ip} گذاشته شد")
+    log(t("Endpoint set by hand to {ip}").format(ip=new_ip))
     return state.peer_conf_text(settings)
 
 
@@ -337,7 +338,7 @@ def build_client_bundle(
 ) -> Path:
     """Create `dist/Dirin-Client/` and its zip, ready to hand over."""
     if not state.endpoint:
-        raise ValueError("هنوز IP عمومی نداریم")
+        raise ValueError(t("There is no public IP yet"))
     paths.ensure_config_dir()
     out = paths.CLIENT_DIR
     if out.exists():
@@ -362,7 +363,7 @@ def build_client_bundle(
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for item in sorted(out.rglob("*")):
             zf.write(item, item.relative_to(out.parent))
-    log(f"بسته‌ی دوست آماده است: {zip_path}")
+    log(t("The friend package is ready: {path}").format(path=zip_path))
     return zip_path
 
 

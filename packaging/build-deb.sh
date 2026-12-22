@@ -8,6 +8,7 @@ cd "$ROOT"
 VERSION="${VERSION:-$(/usr/bin/python3 -c 'import sys; sys.path.insert(0,"."); from dirin import __version__; print(__version__)')}"
 ARCH="${ARCH:-amd64}"
 NAME="dirin"
+APP_ID="io.github.PersianBearStudio.Dirin"
 PKG="build/${NAME}_${VERSION}_${ARCH}"
 OUT="dist"
 
@@ -33,7 +34,7 @@ install -m 644 client/* "$PKG/usr/lib/dirin/client/"
 
 # ---- launcher, desktop entry, icons ------------------------------------
 install -m 755 packaging/dirin "$PKG/usr/bin/dirin"
-install -m 644 packaging/dirin.desktop "$PKG/usr/share/applications/dirin.desktop"
+install -m 644 packaging/dirin.desktop "$PKG/usr/share/applications/$APP_ID.desktop"
 
 for size in 16 24 32 48 64 128 256 512; do
     src="packaging/icons/dirin-${size}.png"
@@ -120,6 +121,9 @@ if [ -d /usr/share/icons/hicolor ]; then
         gtk-update-icon-cache -q -t /usr/share/icons/hicolor) || true
 fi
 if [ -d /usr/share/applications ]; then
+    # Older builds shipped "dirin.desktop"; the entry is now named after the
+    # app id so the shell and Dash to Panel match it to the running window.
+    rm -f /usr/share/applications/dirin.desktop
     (command -v update-desktop-database >/dev/null 2>&1 &&
         update-desktop-database -q /usr/share/applications) || true
 fi
