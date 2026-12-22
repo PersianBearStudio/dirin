@@ -379,7 +379,7 @@ dirin/
     hostops.py     root side: config, firewall, forwarding, service, watcher
     engine.py      snapshot / apply / bundle, shared by GUI and watcher
     ini.py         comment-preserving ini helper
-    ui.py          Persian GTK4/libadwaita window (host and guest tabs)
+    ui.py          bilingual GTK4/libadwaita window (host and guest tabs)
   host/
     dirin-root.py  the only process that runs as root (probe|fix)
     dirin-watch.py public-IP watcher, oneshot or --loop
