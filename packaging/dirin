@@ -1,0 +1,9 @@
+#!/bin/sh
+# Dirin launcher: the window, installed under /usr/lib/dirin.
+DIRIN_LIB=/usr/lib/dirin
+if [ ! -d "$DIRIN_LIB" ]; then
+    DIRIN_LIB="$(cd "$(dirname "$0")/.." && pwd 2>/dev/null)"
+fi
+PYTHONPATH="$DIRIN_LIB${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH
+exec /usr/bin/python3 -m dirin "$@"

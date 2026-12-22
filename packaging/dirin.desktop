@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Dirin
+Name[fa]=دیرین
+GenericName=Home network tunnel
+GenericName[fa]=تونل شبکهٔ خانگی
+Comment=Reach your own home network from anywhere
+Comment[fa]=شبکهٔ خودت را از هر جا باز کن
+Exec=dirin %U
+TryExec=dirin
+Path=
+Icon=dirin
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=vpn;wireguard;tunnel;lan;
+Keywords[fa]=وی‌پی‌ان;تونل;شبکه;
+StartupNotify=true
+StartupWMClass=Dirin

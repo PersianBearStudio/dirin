@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*$py.class
+.venv/
+venv/
+env/
+build/
+dist/
+*.egg-info/
+.eggs/
+*.whl
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Secrets and local state.
+# WireGuard files contain PrivateKey lines: never commit them, never share them
+# outside the bundle made for the one person you invited.
+*.conf
+*.key
+secrets.ini
+state.json
+dirin.log
+# A copy of the runtime directory, e.g. if ~/.config/dirin is copied around.
+.config/dirin/
+*.deb
+*.rpm
+*.AppImage
+
+# Editors and OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

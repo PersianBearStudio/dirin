@@ -1,0 +1,11 @@
+[Unit]
+Description=Dirin - follow the public IP and fix the tunnel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 @DIRIN_DIR@/host/dirin-watch.py
+User=@DIRIN_USER@
+WorkingDirectory=@DIRIN_DIR@
+Environment=DIRIN_HEADLESS=1
