@@ -86,7 +86,7 @@ cat > "$PKG/usr/share/polkit-1/actions/io.github.PersianBearStudio.Dirin.policy"
 POLICY
 
 # ---- docs --------------------------------------------------------------
-install -m 644 README.md LICENSE SECURITY.md CHANGELOG.md "$PKG/usr/share/doc/$NAME/"
+install -m 644 README.md README.fa.md LICENSE SECURITY.md CHANGELOG.md "$PKG/usr/share/doc/$NAME/"
 gzip -9 -n -f "$PKG/usr/share/doc/$NAME/CHANGELOG.md" 2>/dev/null || true
 
 # ---- control -----------------------------------------------------------
