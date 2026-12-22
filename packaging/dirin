@@ -1,9 +1,14 @@
 #!/bin/sh
-# Dirin launcher: the window, installed under /usr/lib/dirin.
-DIRIN_LIB=/usr/lib/dirin
-if [ ! -d "$DIRIN_LIB" ]; then
-    DIRIN_LIB="$(cd "$(dirname "$0")/.." && pwd 2>/dev/null)"
-fi
-PYTHONPATH="$DIRIN_LIB${PYTHONPATH:+:$PYTHONPATH}"
-export PYTHONPATH
+# Dirin launcher. The app is installed as a Python package in /usr/lib/dirin;
+# a source checkout has it in the parent of this script's folder.
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+for candidate in /usr/lib/dirin "$SELF_DIR/../lib/dirin" "$SELF_DIR/.."; do
+    if [ -f "$candidate/dirin/__main__.py" ]; then
+        PYTHONPATH="$candidate${PYTHONPATH:+:$PYTHONPATH}"
+        export PYTHONPATH
+        break
+    fi
+done
+
 exec /usr/bin/python3 -m dirin "$@"
