@@ -1,5 +1,7 @@
 # Dirin — your own network, from anywhere
 
+**English** · [فارسی](README.fa.md)
+
 Dirin is a small self-hosted app that lets one friend reach services running on
 your home machine — a website you are developing, a Minecraft server, an admin
 page — over a private WireGuard tunnel.
@@ -10,8 +12,9 @@ page — over a private WireGuard tunnel.
   WireGuard port.
 - **One short code** (`D1-XXXX-XXXX-XXXX-XXXX`) carries the endpoint, so nobody
   has to read out an IP and a port over the phone.
-- **Persian GUI (GTK 4 + libadwaita)** with two tabs, host and guest, plus a
-  small PowerShell/WireGuard client bundle for Windows.
+- **Bilingual GUI (GTK 4 + libadwaita)** with two tabs, host and guest. English
+  is the default and Persian is a click away, plus a small
+  PowerShell/WireGuard client bundle for Windows.
 
 > Dirin is a personal project by PersianBear Studio. It is not a VPN service and
 > it does not hide your traffic from your ISP; it just closes the gap between
@@ -33,7 +36,6 @@ page — over a private WireGuard tunnel.
 10. [Project layout](#project-layout)
 11. [Roadmap](#roadmap)
 12. [License](#license)
-13. [فارسی](#فارسی)
 
 ---
 
@@ -413,111 +415,3 @@ the terms of the GNU General Public License as published by the Free Software
 Foundation, either version 3 of the License, or (at your option) any later
 version. It comes with no warranty, to the extent permitted by law.
 
----
-
-<div dir="rtl">
-
-## فارسی
-
-**دیرین** یعنی «شبکه‌ی خودت، از هر جا». یک برنامه‌ی ساده و خودمیزبان که به یک
-دوست اجازه می‌دهد به سرویس‌هایی که روی کامپیوتر شما در شبکه‌ی خانه اجرا شده‌اند
-دسترسی داشته باشد: یک سایت روی `localhost` که در حال ساختش هستید، یک سرور
-مینکرفت، یک پنل مدیریت.
-
-### چه چیزی هست و چه چیزی نیست
-
-- **هیچ سرور واسطی وجود ندارد.** نه حساب کاربری، نه ابر، نه سرویس شخص ثالث.
-  تونل مستقیم بین دو دستگاه برقرار می‌شود.
-- **هیچ پورتی روی برنامه‌هایتان باز نمی‌شود.** تنها یک پورت UDP و آن هم پورت
-  WireGuard است.
-- **یک کد کوتاه** به شکل `D1-XXXX-XXXX-XXXX-XXXX` آدرس مقصد را حمل می‌کند،
-  پس لازم نیست کسی IP و پورت را تلفنی دیکته کند.
-- **رابط گرافیکی فارسی** روی سیستم میزبان؛ سمت دوست فقط یک بسته‌ی کوچک با
-  WireGuard و اسکریپت ویندوز است.
-
-این برنامه سرویس VPN نیست و ترافیک شما را از دید اپراتور پنهان نمی‌کند؛ فقط
-دو شبکه‌ای را که خودتان دارید به هم وصل می‌کند.
-
-### پیش‌نیازها
-
-- میزبان: لینوکس با systemd، پایتون ۳٫۱۰ به بالا، `python3-tk` برای پنجره،
-  `wireguard-tools`، firewalld، و `pkexec` یا `sudo`.
-- دوست: ویندوز ۱۰ یا ۱۱ و نسخه‌ی رسمی WireGuard.
-
-### راه‌اندازی میزبان
-
-```bash
-cd dirin
-python3 -m dirin
-```
-
-در پنجره، ابتدا وضعیت بررسی می‌شود، بعد دکمه‌ی اعمال تنظیمات را بزنید. یک بار
-رمز root پرسیده می‌شود تا فایل تونل در `/etc/wireguard/` نوشته شود، پورت UDP
-در firewalld باز شود، `ip_forward` روشن شود و سرویس
-`wg-quick@<interface>` و تایمر پس‌زمینه فعال شوند. در پایان، فایل
-`~/Dirin/Dirin-Client.zip` ساخته می‌شود: همان را برای دوستتان بفرستید.
-
-آن zip شامل کلید خصوصی دوست است؛ مثل رمز عبور با آن برخورد کنید.
-
-### راه‌اندازی دوست
-
-1. WireGuard را در ویندوز نصب کنید.
-2. از منوی برنامه گزینه‌ی «Import tunnel from file» را بزنید و `dirin.conf`
-   داخل بسته را انتخاب کنید.
-3. تونل را فعال کنید. برای تست: `ping 10.8.0.1`.
-
-اگر IP عمومی میزبان عوض شد، تایمر پس‌زمینه فایل تازه می‌سازد و باید بسته‌ی
-جدید فرستاده شود. اگر تغییر نکند، همان بسته کار می‌کند.
-
-### دسترسی به سرویس مقیم `localhost`
-
-سرویسی که فقط روی `127.0.0.1` گوش می‌دهد از طریق تونل در دسترس نیست. آن را
-روی `0.0.0.0` یا روی آدرس تونل (`10.8.0.1`) بالا بیاورید:
-
-```bash
-python3 -m http.server 8000 --bind 0.0.0.0
-```
-
-بعد دوستتان `http://10.8.0.1:8000/` را باز می‌کند و اگر اشتراک شبکه‌ی خانه
-روشن باشد، آدرس‌های `192.168.1.x` هم در دسترس‌اند.
-
-### فایروال و فوروارد پورت
-
-پورت UDP پیش‌فرض `51820` باید از اینترنت به میزبان برسد. باز کردن آن در
-firewalld کار برنامه است، اما فوروارد کردن پورت در مودم کار شماست: در صفحه‌ی
-مدیریت مودم، UDP/PORT را به IP محلی میزبان هدایت کنید و به میزبان IP ثابت
-بدهید.
-
-### محدودیت CGNAT
-
-اگر اپراتور شما را پشت CGNAT گذاشته باشد (آدرس عمومی مشترک و در محدوده‌ی
-`100.64.0.0/10`)، ارتباط ورودی به شما نمی‌رسد. برنامه این وضعیت را تشخیص
-می‌دهد و هشدار می‌دهد. راه‌حل: گرفتن IP عمومی واقعی از اپراتور، تغییر پورت،
-یا در آینده حالت واسط که فعلاً پیاده نشده است.
-
-### سؤال‌های رایج
-
-- **حساب کاربری لازم است؟** نه. هیچ سرویسی از طرف دیرین وجود ندارد.
-- **چند دوست؟** فعلاً تونل دقیقاً یک دوست دارد؛ پشتیبانی از چند دوست در
-  نقشه‌ی راه است.
-- **کد اشتراک رمز است؟** نه. فقط مقصد و یک اثر انگشت دارد. فایل `state.json`
-  و `dirin.conf` را در هیچ گروهی نگذارید.
-- **از صفر شروع کنم؟** فایل `~/.config/dirin/state.json` را پاک کنید تا کلیدها
-  از نو ساخته شوند، بعد تنظیمات را اعمال و بسته‌ی تازه را بفرستید.
-
-### تنظیمات
-
-فایل `~/.config/dirin/settings.ini` قابل ویرایش با دست است. مهم‌ترین کلیدها:
-`interface`، `port`، `subnet`، `host_ip`، `peer_ip`، `mtu`، `share_lan`،
-`route_all`، `dns` و `interval`. کلیدهای خصوصی در همان پوشه در `state.json`
-با دسترسی ۰۶۰۰ نگه‌داری می‌شوند و هرگز داخل این فایل نیستند.
-
-### مجوز
-
-GPL-3.0-or-later. فایل [LICENSE](LICENSE) را ببینید. حق نشر ۲۰۲۶، PersianBear Studio.
-
-این برنامه نرم‌افزار آزاد است: می‌توانی آن را تحت شرایط پروانهٔ عمومی همگانی گنو
-(GNU GPL) که بنیاد نرم‌افزار آزاد منتشر کرده، بازتوزیع یا تغییر دهی؛ نسخهٔ ۳ یا
-هر نسخهٔ بالاتر. بدون هیچ ضمانتی، تا حدی که قانون اجازه دهد.
-
-</div>
