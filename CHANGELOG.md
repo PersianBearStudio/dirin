@@ -34,7 +34,6 @@ Whole-profile codes and a tidier host. The old `D1` code format is gone; only
   keeps the config path under `/etc/wireguard`; a bad name is reported in
   Persian instead of raising a traceback.
 - Every string and both READMEs were refreshed for the new screens.
-- The Windows client accepts `D2` codes as well.
 
 ### Fixed
 
@@ -51,6 +50,11 @@ Whole-profile codes and a tidier host. The old `D1` code format is gone; only
 
 - Support for the old `D1` share code. Nothing was released with enough reach
   to leave a code in anyone's hands.
+
+### Known limitations
+
+- The Windows client is a **beta**: it still speaks the old `D1` format and
+  cannot read a `D2` code yet. Its behaviour may change in a later release.
 
 ## [1.0.0] - 2026-12-22
 
