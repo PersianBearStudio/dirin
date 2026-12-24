@@ -1,14 +1,16 @@
-"""Guest mode: the other side of Dirin.
+"""Guest mode: this machine joins someone else's network.
 
-A guest is the person on the outside who wants to reach the host's network.
-There are two ways in, and both end at the same place:
+A guest is any computer that wants to reach the host's network. There are three
+ways in, and all of them end at the same place:
 
-1. **A config file** - `dirin.conf` from the host's bundle. It already holds the
-   private key, the host's public key and the endpoint, so nothing is typed and
-   nothing can be mistyped. This is the normal path.
-2. **A short code** - `D1-XXXX-...` - only carries the address, so it is used to
-   *update* the endpoint when the host's public IP moved. It cannot build a
-   tunnel on its own, and the window says so instead of pretending.
+1. **A whole-profile code** - `D2…` - one pasted string that carries the endpoint,
+   both keys, the tunnel address, the MTU and the routes. The config is built
+   here, so nobody sends or edits a file. This is the normal path.
+2. **A config file** - `dirin.conf` from the host. Same result for people who
+   already have the file from an older Dirin.
+3. **A short address code** - `D1-XXXX-...` - only says where to connect, so it
+   is used to *update* the endpoint when the host's public IP moved. It cannot
+   build a tunnel on its own, and the window says so instead of pretending.
 
 Nothing here needs root at install time and nothing is written to /etc by the
 unprivileged user, so Dirin runs from a normal desktop account.
@@ -16,6 +18,7 @@ unprivileged user, so Dirin runs from a normal desktop account.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -29,9 +32,13 @@ from typing import Callable
 
 from . import netinfo, paths, sharecode
 from .i18n import t
-from .settings import Settings
 
 Logger = Callable[[str], None]
+
+# Same closed pattern the root helper enforces: the name it reads from
+# `# dirin-iface:` becomes a file name and a wg-quick argument under root.
+IFACE_HEADER_RE = re.compile(r"^\s*#\s*dirin-iface:\s*(\S+)", re.M)
+IFACE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,14}$")
 
 
 def _noop(_: str) -> None:
@@ -52,6 +59,8 @@ class GuestProfile:
     port: int = 0
     host_public: str = ""
     allowed: str = ""
+    subnet: str = ""
+    host_name: str = ""
     interface: str = GUEST_IFACE
     code: str = ""
     saved_at: float = 0.0
@@ -68,8 +77,6 @@ def _profile_path() -> Path:
 
 
 def load_profile() -> GuestProfile:
-    import json
-
     try:
         data = json.loads(_profile_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -87,8 +94,6 @@ def load_saved_config() -> str:
 
 
 def save_profile(profile: GuestProfile) -> None:
-    import json
-
     GUEST_DIR.mkdir(parents=True, exist_ok=True)
     profile.saved_at = time.time()
     paths.secure_write(_profile_path(), json.dumps(profile.__dict__, indent=2) + "\n")
@@ -113,12 +118,35 @@ def read_config(text: str) -> dict[str, str]:
             continue
         key, _, value = line.partition("=")
         key = key.strip().lower()
-        if key == "allowedips":
-            key = "allowedips"
-        out[key] = value.strip()
-        if key == "endpoint":
-            out["_endpoint_section"] = section
+        out.setdefault(f"{section}.{key}", value.strip())
+        # The first [Peer] block is the host for a guest config.
+        if section in ("interface", "peer") and key not in out:
+            out[key] = value.strip()
     return out
+
+
+def subnet_of(address: str) -> str:
+    """`10.8.0.2/24` becomes `10.8.0.0/24`; unknown gives the Dirin default."""
+    import ipaddress
+
+    value = (address or "").split(",")[0].strip()
+    if "/" not in value:
+        value += "/24"
+    try:
+        return str(ipaddress.IPv4Interface(value).network)
+    except ValueError:
+        return "10.8.0.0/24"
+
+
+def host_ip_of(address: str) -> str:
+    """The host always takes the first address of the tunnel network."""
+    import ipaddress
+
+    try:
+        network = ipaddress.IPv4Network(subnet_of(address))
+    except ValueError:
+        return "10.8.0.1"
+    return str(network.network_address + 1)
 
 
 @dataclass
@@ -136,9 +164,19 @@ class ImportResult:
             return self.reason
         return f"{self.endpoint}:{self.port}"
 
+    @property
+    def source(self) -> str:
+        """Where this came from, so the window can word itself correctly."""
+        if not self.ok:
+            return ""
+        return "code" if self.used_code else "file"
+
 
 def inspect_config(text: str) -> ImportResult:
     """Check that a pasted/loaded config can actually build a tunnel."""
+    header = IFACE_HEADER_RE.search(text)
+    if header and not IFACE_NAME_RE.match(header.group(1)):
+        return ImportResult(reason=t("The interface name in this file is not allowed"))
     values = read_config(text)
     missing = [key for key in ("privatekey", "address", "publickey") if not values.get(key)]
     if missing:
@@ -151,12 +189,7 @@ def inspect_config(text: str) -> ImportResult:
     if not host:
         host, tail = endpoint, ""
     port = int(tail) if tail.isdigit() and 0 < int(tail) < 65536 else 51820
-    return ImportResult(
-        ok=True,
-        endpoint=host,
-        port=port,
-        text=text,
-    )
+    return ImportResult(ok=True, endpoint=host, port=port, text=text)
 
 
 def load_config_file(path: Path) -> ImportResult:
@@ -190,18 +223,34 @@ def update_endpoint(text: str, endpoint: str, port: int) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def parse_input(text: str, expected_host_public: str = "") -> ImportResult:
+def parse_input(text: str, expected_host_public: str = "", peers: int = 0) -> ImportResult:
     """Turn a pasted code, a whole config, or `ip[:port]` into an endpoint.
 
-    A full config wins because it carries the keys. A code alone only learns the
-    address; it cannot verify itself without the host's public key, so that case
-    answers with the reason instead of a half-built tunnel.
+    A **D2** code is the whole profile: it is verified here and the config is
+    built locally, so nothing has to be sent or edited. A full config wins next
+    because it also carries the keys. A **D1** code alone only learns the
+    address, so it is kept for updating an endpoint and cannot start a tunnel.
     """
     value = (text or "").strip()
     if not value:
         return ImportResult(reason=t("Nothing was entered"))
     if "[interface]" in value.lower():
         return inspect_config(value)
+
+    # A whole-profile code needs no key from elsewhere: the host public key
+    # travels inside it and signs it.
+    if sharecode.looks_like_profile(value):
+        try:
+            profile = sharecode.decode_profile(value)
+        except sharecode.ShareCodeError as exc:
+            return ImportResult(reason=str(exc))
+        text = profile.conf_text()
+        result = inspect_config(text)
+        if not result.ok:
+            return result
+        result.used_code = True
+        result.text = text
+        return result
 
     need_key = sharecode.normalise(value).startswith(sharecode.PREFIX)
     if need_key:
@@ -211,14 +260,16 @@ def parse_input(text: str, expected_host_public: str = "") -> ImportResult:
                     t("The code only carries the address. You also need the host public key or their config file.")
                 )
             )
+        # A code is signed for one tunnel and one peer count; only the count
+        # this guest expects can unlock it.
         try:
-            endpoint, port = sharecode.decode(value, expected_host_public)
+            endpoint, port = sharecode.decode(value, expected_host_public, peers)
         except sharecode.ShareCodeError as exc:
             return ImportResult(reason=str(exc))
         return ImportResult(ok=True, endpoint=endpoint, port=port, used_code=True)
 
     try:
-        endpoint, port = sharecode.parse_endpoint(value, expected_host_public)
+        endpoint, port = sharecode.parse_endpoint(value, expected_host_public, peers)
     except sharecode.ShareCodeError as exc:
         return ImportResult(reason=str(exc))
     return ImportResult(ok=True, endpoint=endpoint, port=port or 51820)
@@ -237,7 +288,7 @@ def _helper_path() -> Path | None:
     """The small root helper installed by the package, or next to the source."""
     candidates = (
         paths.PROJECT_DIR / "host" / "dirin-guest-root.py",
-        Path("/usr/lib/dirin/dirin-guest-root.py"),
+        Path("/usr/lib/dirin/host/dirin-guest-root.py"),
     )
     for path in candidates:
         if path.is_file():
@@ -254,15 +305,29 @@ def _write_temp(text: str) -> Path:
     return path
 
 
+def normalised_config(text: str) -> str:
+    """Rewrite every `# dirin-iface:` line to the name Dirin manages.
+
+    Both ways in (the root helper and plain wg-quick) must see the same
+    interface, so a config that names another one is brought in line here
+    instead of being refused. When a file carries several such lines they are
+    all rewritten. Text without the line comes back exactly as it was.
+    """
+    if not IFACE_HEADER_RE.search(text):
+        return text
+    return IFACE_HEADER_RE.sub(f"# dirin-iface: {GUEST_IFACE}", text)
+
+
 def install_config(text: str, log: Logger = _noop) -> bool:
     """Bring the given wg-quick config up through the root helper."""
     if not shutil.which("wg-quick"):
-        log(t("wg-quick is not installed; install WireGuard with sudo apt install wireguard"))
+        log(t("wg-quick is not installed; install WireGuard first"))
         return False
     checked = inspect_config(text)
     if not checked.ok:
         log(checked.reason)
         return False
+    text = normalised_config(text)
 
     GUEST_DIR.mkdir(parents=True, exist_ok=True)
     paths.secure_write(GUEST_CONF, text)

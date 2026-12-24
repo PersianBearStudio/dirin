@@ -1,17 +1,21 @@
 """The Dirin window: GTK 4 + libadwaita.
 
-Two modes live side by side in one window:
+The window has four pages, because Dirin does two jobs at once and each one
+needs its own place:
 
-* **Host** - this computer shares its network. It shows the public address,
-  the share code and, honestly, every check that could stop the other person
-  from connecting.
-* **Guest** - this computer joins someone else's network with a code or a
-  config file.
+* **Host** - the on/off switch, the share code, the address and the checks.
+* **People** - everyone allowed in, with live state and one bundle each, so
+  adding or removing somebody never touches anyone else's config.
+* **Guest** - join someone else's network with a file or a short code.
+* **Chat** - the built-in messenger that only lives on the tunnel.
 
-The language is English by default and Persian is one switch away; the whole
-window is rebuilt in place when it changes, so nothing has to be restarted.
-Nothing slow runs on the main thread: probing and root work happen on a worker
-that reports through `GLib.idle_add`, so the window never freezes.
+The same window is the host and the guest: a Linux desktop can share its
+network with three people and also join a fourth at the same time. Nothing
+here says "this machine is only a host" or "only a friend".
+
+The language is English by default and Persian is one switch away. Nothing
+slow runs on the main thread: probing and root work happen on a worker that
+reports through `GLib.idle_add`, so the window never freezes.
 """
 
 from __future__ import annotations
@@ -27,7 +31,18 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
-from . import APP_NAME, APP_TAGLINE, __version__, diagnose, engine, guest, netinfo, router
+from . import (
+    APP_NAME,
+    APP_TAGLINE,
+    __version__,
+    diagnose,
+    engine,
+    guest,
+    messenger,
+    netinfo,
+    router,
+    sharecode,
+)
 from .i18n import is_rtl, n, set_language, t
 from .settings import Settings
 from .state import State
@@ -41,11 +56,6 @@ LANGUAGES = (("en", "English"), ("fa", "فارسی"))
 def _xa() -> float:
     """Label alignment that follows the reading direction."""
     return 1.0 if is_rtl() else 0.0
-
-
-def _ltr(widget: Gtk.Widget) -> Gtk.Widget:
-    widget.set_direction(Gtk.TextDirection.LTR)
-    return widget
 
 
 def label(
@@ -66,11 +76,17 @@ def label(
 def _ago(seconds: int | None) -> str:
     if seconds is None:
         return t("Not connected")
+    if seconds < 0:
+        seconds = 0
     if seconds < 60:
-        return t("{count} seconds ago").format(count=n(max(0, seconds)))
+        return t("{count} seconds ago").format(count=n(seconds))
     if seconds < 3600:
         return t("{count} minutes ago").format(count=n(seconds // 60))
     return t("{count} hours ago").format(count=n(seconds // 3600))
+
+
+def _clock(stamp: float) -> str:
+    return time.strftime("%H:%M", time.localtime(stamp)) if stamp else ""
 
 
 CSS = b"""
@@ -116,6 +132,19 @@ CSS = b"""
   padding: 12px;
   border-radius: 12px;
   background-color: alpha(currentColor, 0.05);
+}
+.dirin-bubble {
+  padding: 8px 12px;
+  border-radius: 14px;
+  background-color: alpha(currentColor, 0.07);
+}
+.dirin-bubble.mine { background-color: alpha(#11867c, 0.25); }
+.dirin-avatar {
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: 17px;
+  background-color: alpha(#11867c, 0.20);
+  font-weight: 700;
 }
 """
 
@@ -174,12 +203,56 @@ class CheckRow(Gtk.Box):
             text.append(label(item.hint, ("caption", "dirin-hint"), wrap=True))
 
 
+class PeerRow(Adw.ActionRow):
+    """One person in the list: live dot, name, address, bundle button."""
+
+    def __init__(self, row: engine.PeerStatus, on_bundle, on_remove, on_toggle) -> None:
+        super().__init__(title=row.name)
+        self.status = row
+        self.add_css_class("property")
+
+        dot = Gtk.Label(label="●")
+        dot.add_css_class("dirin-dot")
+        dot.add_css_class("dirin-ok" if row.online else "dirin-unknown")
+        dot.set_valign(Gtk.Align.CENTER)
+        self.add_prefix(dot)
+
+        state = t("Online") if row.online else (
+            _ago(row.seconds_ago) if row.seconds_ago is not None else t("Never connected")
+        )
+        self.set_subtitle(f"{row.ip} · {state}" if row.enabled else f"{row.ip} · {t('Disabled')}")
+
+        if not row.enabled:
+            self.add_css_class("dim-label")
+
+        send = Gtk.Button(label=t("Send to"))
+        send.add_css_class("pill")
+        send.set_valign(Gtk.Align.CENTER)
+        send.set_tooltip_text(t("Build a bundle with only this person's file"))
+        send.connect("clicked", lambda *_: on_bundle(row))
+        self.add_suffix(send)
+
+        enabled = Gtk.Switch()
+        enabled.set_active(row.enabled)
+        enabled.set_valign(Gtk.Align.CENTER)
+        enabled.set_tooltip_text(t("Turn access for this person on or off"))
+        enabled.connect("notify::active", lambda *_a: on_toggle(row, enabled.get_active()))
+        self.add_suffix(enabled)
+
+        remove = Gtk.Button(icon_name="user-trash-symbolic")
+        remove.add_css_class("flat")
+        remove.set_valign(Gtk.Align.CENTER)
+        remove.set_tooltip_text(t("Remove this person"))
+        remove.connect("clicked", lambda *_: on_remove(row))
+        self.add_suffix(remove)
+
+
 class DirinWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application) -> None:
         self.settings = Settings.load()
         set_language(self.settings.language)
         super().__init__(application=app, title=APP_NAME)
-        self.set_default_size(900, 780)
+        self.set_default_size(940, 820)
         self.set_direction(Gtk.TextDirection.RTL if is_rtl() else Gtk.TextDirection.LTR)
 
         self.state = State.load()
@@ -193,12 +266,16 @@ class DirinWindow(Adw.ApplicationWindow):
         self.imported_info = guest.ImportResult()
         self.guest_state_key: str = ""
         self.guest_state_detail: str = ""
+        self.messenger: messenger.Messenger | None = None
+        self._chat_poll: int = 0
+        self._last_chat_id: str = ""
 
         self._install_css()
         self._install_actions()
         self._build()
         self._restore()
         self.refresh()
+        self._start_messenger()
 
     # ------------------------------------------------------------------ chrome
     def _install_css(self) -> None:
@@ -259,7 +336,9 @@ class DirinWindow(Adw.ApplicationWindow):
         self.toolbar.set_content(self.stack)
 
         self._build_host()
+        self._build_people()
         self._build_guest()
+        self._build_chat()
         self.stack.set_visible_child_name(getattr(self, "page", "host"))
 
     def _about(self, *_args) -> None:
@@ -288,8 +367,7 @@ class DirinWindow(Adw.ApplicationWindow):
 
     def _rebuild(self) -> None:
         """Redraw every label in the new language, keeping the current state."""
-        page = self.stack.get_visible_child_name()
-        self.page = page or "host"
+        self.page = self.stack.get_visible_child_name() or "host"
         self._build()
         self._restore()
         if self.snapshot is not None:
@@ -309,7 +387,7 @@ class DirinWindow(Adw.ApplicationWindow):
                 t("Saved profile: {endpoint}").format(endpoint=self.guest_profile.endpoint)
             )
         self._set_guest_state(self.guest_state_key, self.guest_state_detail)
-        self.hero_button.set_sensitive(not self.busy)
+        self._apply_switch(getattr(self.snapshot, "tunnel_up", False), initial=True)
 
     # -------------------------------------------------------------------- host
     def _build_host(self) -> None:
@@ -323,12 +401,11 @@ class DirinWindow(Adw.ApplicationWindow):
             title=t("Your provider does not allow incoming connections (CGNAT)."),
             revealed=False,
         )
-        self.cgnat_banner.add_css_class("dirin-banner")
         group = Adw.PreferencesGroup()
         group.add(self.cgnat_banner)
         page.add(group)
 
-        # Hero -------------------------------------------------------------
+        # Hero with the master switch --------------------------------------
         hero_group = Adw.PreferencesGroup()
         hero_group.add_css_class("dirin-hero")
         hero_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -336,30 +413,31 @@ class DirinWindow(Adw.ApplicationWindow):
         hero_box.set_margin_bottom(8)
         hero_group.add(hero_box)
 
-        self.hero_title = label(t("Preparing…"), ("title-1",))
-        hero_box.append(self.hero_title)
+        switch_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self.hero_title = label(t("Hosting is off"), ("title-1",))
+        self.hero_title.set_hexpand(True)
+        switch_row.append(self.hero_title)
+        self.host_switch = Gtk.Switch()
+        self.host_switch.set_valign(Gtk.Align.CENTER)
+        self.host_switch.set_tooltip_text(
+            t("When it is off, the tunnel is down and nobody can reach this computer")
+        )
+        self.host_switch.connect("notify::active", self._on_switch)
+        switch_row.append(self.host_switch)
+        hero_box.append(switch_row)
 
         self.hero_detail = label("", ("dirin-hero-detail",), wrap=True)
         hero_box.append(self.hero_detail)
-
         self.hero_meta = label("", ("dirin-hero-meta",))
         hero_box.append(self.hero_meta)
-
-        self.hero_button = Gtk.Button(label=t("Start hosting"))
-        self.hero_button.add_css_class("suggested-action")
-        self.hero_button.add_css_class("pill")
-        self.hero_button.set_halign(Gtk.Align.START)
-        self.hero_button.set_margin_top(10)
-        self.hero_button.connect("clicked", lambda *_: self.start_host())
-        hero_box.append(self.hero_button)
         page.add(hero_group)
 
         # Share code -------------------------------------------------------
         code_group = Adw.PreferencesGroup(title=t("Share code"))
         self.code_card = Card(
-            t("Send this to your friend"),
+            t("Send this to the people you invited"),
             t(
-                "Your friend enters it in the Guest tab and connects without any manual setup."
+                "Open People for the file that carries the keys. This code only says where to connect."
             ),
             "send-to-symbolic",
         )
@@ -376,7 +454,7 @@ class DirinWindow(Adw.ApplicationWindow):
         copy_button.add_css_class("suggested-action")
         copy_button.connect("clicked", lambda *_: self._copy_code())
         buttons.append(copy_button)
-        self.bundle_button = Gtk.Button(label=t("Windows bundle"))
+        self.bundle_button = Gtk.Button(label=t("All bundles"))
         self.bundle_button.add_css_class("pill")
         self.bundle_button.connect("clicked", lambda *_: self._open_bundle())
         buttons.append(self.bundle_button)
@@ -386,16 +464,6 @@ class DirinWindow(Adw.ApplicationWindow):
         self.endpoint_label.set_selectable(True)
         self.endpoint_label.set_direction(Gtk.TextDirection.LTR)
         self.code_card.add(self.endpoint_label)
-
-        self.code_note = label(
-            t(
-                "The code only carries the address. The file carries the keys, "
-                "so your friend needs both."
-            ),
-            ("caption", "dim-label"),
-            wrap=True,
-        )
-        self.code_card.add(self.code_note)
         code_group.add(self.code_card)
         page.add(code_group)
 
@@ -416,9 +484,7 @@ class DirinWindow(Adw.ApplicationWindow):
         router_group = Adw.PreferencesGroup(title=t("Router"))
         self.router_card = Card(
             t("Open the port on the router"),
-            t(
-                "If your router supports UPnP or NAT-PMP the port is opened automatically."
-            ),
+            t("If your router supports UPnP or NAT-PMP the port is opened automatically."),
             "router-symbolic",
         )
         self.router_status = label(t("Not checked"), wrap=True)
@@ -456,43 +522,127 @@ class DirinWindow(Adw.ApplicationWindow):
         log_group.add(log_card)
         page.add(log_group)
 
+    # ------------------------------------------------------------------ people
+    def _build_people(self) -> None:
+        page = Adw.PreferencesPage()
+        tab = self.stack.add_titled(page, "people", t("People"))
+        tab.set_icon_name("system-users-symbolic")
+
+        intro = Adw.PreferencesGroup(title=t("Who can reach this computer"))
+        card = Card(
+            t("One config per person"),
+            t(
+                "Each person gets their own file. Removing one never disturbs the others, "
+                "and nobody sees who else is here."
+            ),
+            "system-users-symbolic",
+        )
+        self.people_list = Gtk.ListBox()
+        self.people_list.add_css_class("boxed-list")
+        self.people_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.people_empty = label(
+            t("Nobody yet. Press “Add a person” and send them their file."),
+            ("caption", "dim-label"),
+            wrap=True,
+        )
+        self.people_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.people_box.append(self.people_empty)
+        self.people_box.append(self.people_list)
+        card.add(self.people_box)
+
+        add_button = Gtk.Button(label=t("Add a person"))
+        add_button.add_css_class("pill")
+        add_button.add_css_class("suggested-action")
+        add_button.set_halign(Gtk.Align.START)
+        add_button.connect("clicked", lambda *_: self.add_person())
+        card.add(add_button)
+        intro.add(card)
+        page.add(intro)
+
+        self.people_note = label("", ("caption", "dim-label"), wrap=True)
+        note_card = Card(t("Sharing settings"))
+        note_card.add(self.people_note)
+        page.add(note_card)
+
+        log_group = Adw.PreferencesGroup(title=t("Log"))
+        log_card = Card(t("Recent events"), icon_name="utilities-terminal-symbolic")
+        label_widget = label(
+            t("Live connection state is refreshed every few seconds while this page is open."),
+            ("caption", "dim-label"),
+            wrap=True,
+        )
+        log_card.add(label_widget)
+        log_group.add(log_card)
+        page.add(log_group)
+        self._redraw_people()
+
     # ------------------------------------------------------------------- guest
     def _build_guest(self) -> None:
         page = Adw.PreferencesPage()
         tab = self.stack.add_titled(page, "guest", t("Guest"))
         tab.set_icon_name("network-receive-symbolic")
 
-        # Step 1: the file from the host. It carries every key, so the guest
-        # never has to type or paste anything secret.
-        join_group = Adw.PreferencesGroup(title=t("1. Connection file"))
+        # Step 1: the code. It carries everything, so the guest pastes one
+        # string and Dirin builds the config here - no file is sent or edited.
+        join_group = Adw.PreferencesGroup(title=t("1. The code"))
         card = Card(
-            t("Open the dirin.conf file"),
+            t("Paste the code you were given"),
             t(
-                "Your friend sends you a dirin.conf file. It holds every key and the address."
+                "The code starts with D2. It carries the address and the keys, "
+                "so Dirin builds the connection here and nothing has to be sent "
+                "or edited."
             ),
+            "edit-copy-symbolic",
+        )
+        self.profile_entry = Gtk.Entry()
+        self.profile_entry.set_placeholder_text("D2…")
+        self.profile_entry.set_direction(Gtk.TextDirection.LTR)
+        self.profile_entry.add_css_class("dirin-code")
+        self.profile_entry.connect("changed", lambda *_: self._code_changed())
+        self.profile_entry.connect("activate", lambda *_: self.use_code())
+        card.add(self.profile_entry)
+
+        use_button = Gtk.Button(label=t("Use code"))
+        use_button.add_css_class("pill")
+        use_button.add_css_class("suggested-action")
+        use_button.set_halign(Gtk.Align.START)
+        use_button.connect("clicked", lambda *_: self.use_code())
+        card.add(use_button)
+
+        # Says early whether the paste is whole, shortened, or a D1 address
+        # code, so nobody presses Connect on a half-copied string.
+        self.profile_hint = label("", ("caption", "dim-label"), wrap=True)
+        card.add(self.profile_hint)
+        join_group.add(card)
+        page.add(join_group)
+
+        # Same thing, for people holding a file from an older Dirin.
+        file_group = Adw.PreferencesGroup(title=t("Or a file"))
+        file_card = Card(
+            t("Open the dirin.conf file"),
+            t("If someone sent you a dirin.conf file instead, open it here."),
             "document-open-symbolic",
         )
         self.file_row = Adw.ActionRow(title=t("No file chosen"))
         self.file_row.add_css_class("property")
         pick_button = Gtk.Button(label=t("Choose file"))
         pick_button.add_css_class("pill")
-        pick_button.add_css_class("suggested-action")
         pick_button.set_valign(Gtk.Align.CENTER)
         pick_button.connect("clicked", lambda *_: self.pick_config())
         self.file_row.add_suffix(pick_button)
         wrapper = Gtk.ListBox()
         wrapper.add_css_class("boxed-list")
         wrapper.append(self.file_row)
-        card.add(wrapper)
-        join_group.add(card)
-        page.add(join_group)
+        file_card.add(wrapper)
+        file_group.add(file_card)
+        page.add(file_group)
 
         # Step 2: only needed when the host's home IP moved.
         code_group = Adw.PreferencesGroup(title=t("2. New address (optional)"))
         code_card = Card(
             t("Did the address change?"),
             t(
-                "If your friend says their address changed, paste the new share code "
+                "If the host says their address changed, paste the new share code "
                 "here. Nothing else changes."
             ),
             "edit-copy-symbolic",
@@ -535,7 +685,6 @@ class DirinWindow(Adw.ApplicationWindow):
         connect_group.add(connect_card)
         page.add(connect_group)
 
-        # Log
         log_group = Adw.PreferencesGroup(title=t("Log"))
         log_card = Card(t("Recent events"), icon_name="utilities-terminal-symbolic")
         self.guest_log = Gtk.TextView(editable=False, cursor_visible=False)
@@ -550,15 +699,70 @@ class DirinWindow(Adw.ApplicationWindow):
         log_group.add(log_card)
         page.add(log_group)
 
+    # -------------------------------------------------------------------- chat
+    def _build_chat(self) -> None:
+        page = Adw.PreferencesPage()
+        tab = self.stack.add_titled(page, "chat", t("Chat"))
+        tab.set_icon_name("chat-bubbles-symbolic")
+
+        group = Adw.PreferencesGroup(title=t("Messenger"))
+        card = Card(
+            t("Only on the tunnel"),
+            t(
+                "This chat lives inside the tunnel and nowhere else: no relay, no history "
+                "on disk. It stops the moment the tunnel stops."
+            ),
+            "chat-bubbles-symbolic",
+        )
+        self.chat_state = label(t("Not connected"), ("heading",))
+        card.add(self.chat_state)
+        self.chat_detail = label("", ("caption", "dim-label"), wrap=True)
+        card.add(self.chat_detail)
+
+        self.chat_view = Gtk.TextView(editable=False, cursor_visible=False)
+        self.chat_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.chat_view.set_left_margin(4)
+        self.chat_view.set_right_margin(4)
+        self.chat_buffer = self.chat_view.get_buffer()
+        self.chat_tag_mine = self.chat_buffer.create_tag("mine", justify=Gtk.Justification.RIGHT)
+        self.chat_tag_theirs = self.chat_buffer.create_tag("theirs", justify=Gtk.Justification.LEFT)
+        self.chat_tag_meta = self.chat_buffer.create_tag(
+            "meta", scale=0.85, foreground="#9a9996"
+        )
+        chat_scroll = Gtk.ScrolledWindow()
+        chat_scroll.set_min_content_height(300)
+        chat_scroll.set_child(self.chat_view)
+        card.add(chat_scroll)
+
+        entry_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.chat_entry = Gtk.Entry()
+        self.chat_entry.set_hexpand(True)
+        self.chat_entry.set_placeholder_text(t("Write a message…"))
+        self.chat_entry.connect("activate", lambda *_: self.send_chat())
+        entry_row.append(self.chat_entry)
+        send = Gtk.Button(label=t("Send"))
+        send.add_css_class("suggested-action")
+        send.add_css_class("pill")
+        send.connect("clicked", lambda *_: self.send_chat())
+        entry_row.append(send)
+        card.add(entry_row)
+        group.add(card)
+        page.add(group)
+
     # ------------------------------------------------------------------- utils
     def _log(self, text: str) -> None:
+        buffer = getattr(self, "log_buffer", None)
+        if buffer is None:
+            return
         if not self.busy and threading.current_thread() is threading.main_thread():
-            self._append(self.log_buffer, text)
+            self._append(buffer, text)
         else:
-            GLib.idle_add(self._append, self.log_buffer, text)
+            GLib.idle_add(self._append, buffer, text)
 
     def _guest_log_line(self, text: str) -> None:
-        GLib.idle_add(self._append, self.guest_log_buffer, text)
+        buffer = getattr(self, "guest_log_buffer", None)
+        if buffer is not None:
+            GLib.idle_add(self._append, buffer, text)
 
     @staticmethod
     def _append(buffer: Gtk.TextBuffer, text: str) -> bool:
@@ -603,26 +807,246 @@ class DirinWindow(Adw.ApplicationWindow):
         display.get_clipboard().set(text)
         self._toast(t("Code copied"))
 
+    # ------------------------------------------------------------------- host
+    def _apply_switch(self, on: bool, initial: bool = False) -> None:
+        """Reflect the host state in the hero without firing the handler."""
+        if getattr(self, "host_switch", None) is None:
+            return
+        self.host_switch.handler_block_by_func(self._on_switch)
+        self.host_switch.set_active(on)
+        self.host_switch.handler_unblock_by_func(self._on_switch)
+        if on:
+            self.hero_title.set_label(t("Hosting is on"))
+        else:
+            self.hero_title.set_label(t("Hosting is off"))
+
+    def _on_switch(self, switch: Gtk.Switch, _param) -> None:
+        if self.busy:
+            switch.handler_block_by_func(self._on_switch)
+            switch.set_active(self.settings.host_enabled)
+            switch.handler_unblock_by_func(self._on_switch)
+            return
+        if switch.get_active():
+            self.start_host()
+        else:
+            self._stop_host()
+
+    def start_host(self) -> None:
+        if self.busy:
+            return
+        if not self.state.enabled_peers():
+            self._toast(t("Add at least one person first"))
+            self._apply_switch(False)
+            return
+        self.busy = True
+        self.host_switch.set_sensitive(False)
+        self._log(t("Starting the tunnel…"))
+
+        def work() -> None:
+            self.settings.host_enabled = True
+            self.settings.save()
+            result = engine.apply(self.settings, self.state, log=self._log)
+            GLib.idle_add(self._after_apply, result, True)
+
+        self._background(work)
+
+    def _stop_host(self) -> None:
+        self.busy = True
+        self.host_switch.set_sensitive(False)
+        self._log(t("Stopping the tunnel…"))
+
+        def work() -> None:
+            result = engine.stop_hosting(self.settings, self.state, log=self._log)
+            GLib.idle_add(self._after_apply, result, False)
+
+        self._background(work)
+
+    def _after_apply(self, result: engine.ApplyResult, wanted_on: bool) -> bool:
+        self.busy = False
+        if getattr(self, "host_switch", None) is not None:
+            self.host_switch.set_sensitive(True)
+        if result.ok:
+            self._toast(t("Hosting is on") if wanted_on else t("Hosting is off"))
+        else:
+            self._toast(t("Hosting is off") if not wanted_on else t("The tunnel did not start"))
+            if result.error:
+                self._log(t("Error: {reason}").format(reason=result.error))
+        if wanted_on:
+            self.settings.host_enabled = True
+        else:
+            self.settings.host_enabled = False
+        self._apply_switch(self.settings.host_enabled)
+        if not wanted_on and self.messenger is not None:
+            self.messenger.stop()
+        self.refresh()
+        return False
+
     def _open_bundle(self) -> None:
         def work() -> None:
             try:
                 path = engine.build_client_bundle(self.settings, self.state, log=self._log)
                 engine.open_folder(path.parent)
-                GLib.idle_add(self._toast, t("The Windows package is ready"))
+                GLib.idle_add(self._toast, t("The package is ready"))
             except (OSError, ValueError) as exc:
                 GLib.idle_add(
                     self._log,
-                    t("Building the Windows package failed: {reason}").format(reason=exc),
+                    t("Building the package failed: {reason}").format(reason=exc),
                 )
 
         self._background(work)
+
+    # ------------------------------------------------------------------ people
+    def add_person(self) -> None:
+        dialog = Adw.MessageDialog(
+            transient_for=self,
+            heading=t("Add a person"),
+            body=t("Their name is only for you; it shows in this list and in the chat."),
+        )
+        dialog.add_response("cancel", t("Cancel"))
+        dialog.add_response("add", t("Add"))
+        dialog.set_response_appearance("add", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("add")
+        dialog.set_close_response("cancel")
+
+        entry = Adw.EntryRow(title=t("Person's name"))
+        wrapper = Gtk.ListBox()
+        wrapper.add_css_class("boxed-list")
+        wrapper.append(entry)
+        dialog.set_extra_child(wrapper)
+
+        def on_response(_dialog, response: str) -> None:
+            if response != "add":
+                return
+            name = entry.get_text().strip()
+            if not name:
+                self._toast(t("Enter a name"))
+                return
+            self._add_person(name)
+
+        dialog.connect("response", on_response)
+        dialog.present(self)
+
+    def _add_person(self, name: str) -> None:
+        try:
+            peer = self.state.add_peer(name, self.settings.subnet, self.settings.host_ip)
+        except ValueError as exc:
+            self._toast(str(exc))
+            return
+        self.state.save()
+        self._log(t("Added {name} at {ip}").format(name=peer.name, ip=peer.ip))
+        self._redraw_people()
+        if self.settings.host_enabled:
+            self._resync(t("Reconnecting the tunnel for the new person…"))
+
+    def _remove_person(self, row: engine.PeerStatus) -> None:
+        dialog = Adw.MessageDialog(
+            transient_for=self,
+            heading=t("Remove {name}?").format(name=row.name),
+            body=t("Their config stops working. The others are not touched."),
+        )
+        dialog.add_response("cancel", t("Cancel"))
+        dialog.add_response("remove", t("Remove"))
+        dialog.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_close_response("cancel")
+
+        def on_response(_dialog, response: str) -> None:
+            if response != "remove":
+                return
+            if self.state.remove_peer(row.id):
+                self.state.save()
+                self._log(t("Removed {name}").format(name=row.name))
+                self._redraw_people()
+                if self.settings.host_enabled:
+                    self._resync(t("Reconnecting the tunnel after the change…"))
+
+        dialog.connect("response", on_response)
+        dialog.present(self)
+
+    def _toggle_person(self, row: engine.PeerStatus, enabled: bool) -> None:
+        peer = self.state.peer(row.id)
+        if peer is None or peer.enabled == enabled:
+            return
+        peer.enabled = enabled
+        self.state.save()
+        self._log(
+            t("{name} is now {state}").format(
+                name=peer.name, state=t("allowed") if enabled else t("blocked")
+            )
+        )
+        self._redraw_people()
+        if self.settings.host_enabled:
+            self._resync(t("Bringing the tunnel up with the new settings…"))
+
+    def _resync(self, message: str) -> None:
+        self._log(message)
+
+        def work() -> None:
+            engine.apply(self.settings, self.state, log=self._log, build_bundle=False)
+            GLib.idle_add(self.refresh)
+
+        self._background(work)
+
+    def _send_bundle(self, row: engine.PeerStatus) -> None:
+        peer = self.state.peer(row.id)
+        if peer is None:
+            return
+        if not self.state.endpoint:
+            self._toast(t("There is no public IP yet"))
+            return
+
+        def work() -> None:
+            try:
+                path = engine.build_peer_bundle(self.settings, self.state, peer, log=self._log)
+                engine.open_folder(path.parent)
+                GLib.idle_add(
+                    self._toast, t("The file for {name} is ready").format(name=peer.name)
+                )
+            except (OSError, ValueError) as exc:
+                GLib.idle_add(
+                    self._log, t("Building the package failed: {reason}").format(reason=exc)
+                )
+
+        self._background(work)
+
+    def _redraw_people(self) -> None:
+        if getattr(self, "people_list", None) is None:
+            return
+        while child := self.people_list.get_first_child():
+            self.people_list.remove(child)
+        statuses = self.snapshot.peers if self.snapshot else [
+            engine.PeerStatus(
+                id=peer.id, name=peer.name, ip=peer.ip, enabled=peer.enabled
+            )
+            for peer in self.state.peers
+        ]
+        if statuses:
+            self.people_empty.set_visible(False)
+        else:
+            self.people_empty.set_visible(True)
+        for row in statuses:
+            self.people_list.append(
+                PeerRow(
+                    row,
+                    on_bundle=self._send_bundle,
+                    on_remove=self._remove_person,
+                    on_toggle=self._toggle_person,
+                )
+            )
+        enabled = len([p for p in self.state.peers if p.enabled])
+        self.people_note.set_label(
+            t(
+                "{count} people can reach this computer. Everyone reaches the whole home "
+                "network because “The whole home network” is on in Preferences."
+            ).format(count=n(enabled))
+        )
 
     # ------------------------------------------------------------------ refresh
     def refresh(self) -> None:
         if self.busy:
             return
         self.busy = True
-        self.refresh_button.set_sensitive(False)
+        if getattr(self, "refresh_button", None) is not None:
+            self.refresh_button.set_sensitive(False)
         self._log(t("Checking the status…"))
 
         def work() -> None:
@@ -634,18 +1058,24 @@ class DirinWindow(Adw.ApplicationWindow):
     def _apply_snapshot(self, snap: engine.Snapshot) -> bool:
         self.snapshot = snap
         self.busy = False
-        self.refresh_button.set_sensitive(True)
+        if getattr(self, "refresh_button", None) is not None:
+            self.refresh_button.set_sensitive(True)
 
         items = diagnose.checks(self.settings, self.state, snap, self.port_info)
         title, detail = diagnose.headline(items)
-        self.hero_title.set_label(title)
         self.hero_detail.set_label(detail)
-        self.hero_button.set_label(t("Update settings") if snap.tunnel_up else t("Start hosting"))
         self.cgnat_banner.set_revealed(bool(snap.cgnat))
+        self._apply_switch(snap.tunnel_up)
 
         if snap.tunnel_up:
-            handshake = t("Last handshake: {when}").format(when=_ago(snap.peer_seen))
-            self.hero_meta.set_label(f"{t('Hosting')} · {handshake}")
+            online = snap.online_count
+            if online:
+                meta = t("{count} of {total} people are online").format(
+                    count=n(online), total=n(len(snap.peers))
+                )
+            else:
+                meta = t("Waiting for the first person to connect")
+            self.hero_meta.set_label(f"{t('Hosting')} · {meta} · {_ago(snap.peer_seen)}")
         else:
             self.hero_meta.set_label(t("Offline"))
 
@@ -680,32 +1110,9 @@ class DirinWindow(Adw.ApplicationWindow):
                 self.port_info.reason or t("The router did not allow it automatically")
             )
             self._show_guide()
-        return False
 
-    # --------------------------------------------------------------------- host
-    def start_host(self) -> None:
-        if self.busy:
-            return
-        self.busy = True
-        self.hero_button.set_sensitive(False)
-        self._log(t("Starting the tunnel…"))
-
-        def work() -> None:
-            result = engine.apply(self.settings, self.state, log=self._log)
-            GLib.idle_add(self._after_apply, result)
-
-        self._background(work)
-
-    def _after_apply(self, result: engine.ApplyResult) -> bool:
-        self.busy = False
-        self.hero_button.set_sensitive(True)
-        if result.ok:
-            self._toast(t("The tunnel is up"))
-        else:
-            self._toast(t("The tunnel did not start"))
-            if result.error:
-                self._log(t("Error: {reason}").format(reason=result.error))
-        self.refresh()
+        self._redraw_people()
+        self._update_chat_state()
         return False
 
     def open_port(self) -> None:
@@ -766,14 +1173,12 @@ class DirinWindow(Adw.ApplicationWindow):
 
     def _show_guide(self) -> None:
         port = n(self.settings.port)
-        ip = self.settings.lan_cidr.replace(".0/24", ".5") or self.settings.host_ip
+        ip = netinfo.local_net().ip or self.settings.host_ip
         address = self.settings.router_address or t("the router")
         steps = [
             t("Open {address} in a browser and sign in.").format(address=address),
             t("Find the Port Forwarding or Virtual Server page."),
-            t(
-                "Add a rule: external port {port}, internal port {port}, protocol UDP."
-            ).format(port=port),
+            t("Add a rule: external port {port}, internal port {port}, protocol UDP.").format(port=port),
             t("Point it at {ip}, this computer.").format(ip=ip),
             t("Save, then press Refresh here."),
         ]
@@ -782,97 +1187,112 @@ class DirinWindow(Adw.ApplicationWindow):
 
     # ----------------------------------------------------------------- settings
     def _open_settings(self, *_args) -> None:
-        dialog = Adw.PreferencesDialog()
-        dialog.set_title(t("Preferences"))
-        dialog.set_content_width(560)
-        dialog.set_content_height(620)
+        """A normal dialog with Save and Cancel.
 
-        general = Adw.PreferencesPage(
-            title=t("General"), icon_name="preferences-system-symbolic"
-        )
-        general_group = Adw.PreferencesGroup(title=t("Language"))
+        Adw.PreferencesDialog has no Save button at all: it only has a close
+        button, so binding a save to "closed" meant every cancel was a save.
+        This is an Adw.Dialog with its own header and two real buttons.
+        """
+        dialog = Adw.Dialog()
+        dialog.set_title(t("Preferences"))
+        dialog.set_content_width(600)
+        dialog.set_content_height(700)
+
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        header.set_title_widget(Adw.WindowTitle(title=t("Preferences")))
+        cancel = Gtk.Button(label=t("Cancel"))
+        save = Gtk.Button(label=t("Save"))
+        save.add_css_class("suggested-action")
+        header.pack_start(cancel)
+        header.pack_end(save)
+        toolbar.add_top_bar(header)
+
+        pages = Adw.PreferencesPage()
+        toolbar.set_content(pages)
+        dialog.set_child(toolbar)
+
+        general = Adw.PreferencesGroup(title=t("General"))
+        general.title = t("General")
         language_row = Adw.ComboRow(title=t("Interface language"))
         names = Gtk.StringList()
-        for code, name in LANGUAGES:
+        for _code, name in LANGUAGES:
             names.append(name)
         language_row.set_model(names)
-        language_row.set_selected(
-            1 if self.settings.language.startswith("fa") else 0
-        )
-        general_group.add(language_row)
-        general.add(general_group)
+        language_row.set_selected(1 if self.settings.language.startswith("fa") else 0)
+        general.add(language_row)
 
-        people = Adw.PreferencesGroup(title=t("Friend"))
-        name_row = Adw.EntryRow(title=t("Your friend's name"))
+        name_row = Adw.EntryRow(title=t("Your name"))
         name_row.set_text(self.settings.peer_name)
-        people.add(name_row)
-        general.add(people)
-        dialog.add(general)
+        general.add(name_row)
+        pages.add(general)
 
-        tunnel = Adw.PreferencesPage(title=t("Tunnel"), icon_name="network-vpn-symbolic")
-        tunnel_group = Adw.PreferencesGroup(
+        tunnel = Adw.PreferencesGroup(
             title=t("Tunnel address"),
             description=t("Only change this when it clashes with another network."),
         )
         port_row = Adw.SpinRow.new_with_range(1024, 65535, 1)
         port_row.set_title(t("UDP port"))
-        port_row.set_subtitle(t("Your friend reaches this port from the internet"))
+        port_row.set_subtitle(t("People reach this port from the internet"))
         port_row.set_value(self.settings.port)
-        tunnel_group.add(port_row)
+        tunnel.add(port_row)
 
         subnet_row = Adw.EntryRow()
         subnet_row.set_title(t("Tunnel network"))
         subnet_row.set_text(self.settings.subnet)
-        tunnel_group.add(subnet_row)
+        tunnel.add(subnet_row)
 
         mtu_row = Adw.SpinRow.new_with_range(1280, 1500, 10)
         mtu_row.set_title("MTU")
         mtu_row.set_subtitle(t("Smaller is steadier on weak internet"))
         mtu_row.set_value(self.settings.mtu)
-        tunnel_group.add(mtu_row)
-        tunnel.add(tunnel_group)
-        dialog.add(tunnel)
+        tunnel.add(mtu_row)
+        pages.add(tunnel)
 
-        access = Adw.PreferencesPage(
-            title=t("Access"), icon_name="preferences-system-sharing-symbolic"
-        )
-        access_group = Adw.PreferencesGroup(title=t("What your friend can reach"))
-        lan_row = Adw.SwitchRow()
-        lan_row.set_title(t("The whole home network"))
-        lan_row.set_subtitle(
+        access = Adw.PreferencesGroup(title=t("What people can reach"))
+        share_lan_row = Adw.SwitchRow()
+        share_lan_row.set_title(t("The whole home network"))
+        share_lan_row.set_subtitle(
             t("Local sites and game servers on other devices become reachable")
         )
-        lan_row.set_active(self.settings.share_lan)
-        access_group.add(lan_row)
+        share_lan_row.set_active(self.settings.share_lan)
+        access.add(share_lan_row)
 
-        all_row = Adw.SwitchRow()
-        all_row.set_title(t("Route all internet through here"))
-        all_row.set_subtitle(t("Slower and rarely needed"))
-        all_row.set_active(self.settings.route_all)
-        access_group.add(all_row)
-        access.add(access_group)
-        dialog.add(access)
+        route_all_row = Adw.SwitchRow()
+        route_all_row.set_title(t("Route all internet through here"))
+        route_all_row.set_subtitle(t("Slower and rarely needed"))
+        route_all_row.set_active(self.settings.route_all)
+        access.add(route_all_row)
+        pages.add(access)
 
-        router_page = Adw.PreferencesPage(title=t("Router"), icon_name="router-symbolic")
-        router_group = Adw.PreferencesGroup(
+        chat_group = Adw.PreferencesGroup(
+            title=t("Messenger"),
+            description=t("The chat only listens inside the tunnel."),
+        )
+        chat_row = Adw.SwitchRow()
+        chat_row.set_title(t("Built-in messenger"))
+        chat_row.set_active(self.settings.messenger_enabled)
+        chat_group.add(chat_row)
+        pages.add(chat_group)
+
+        router_page = Adw.PreferencesGroup(
             title=t("Automatic setup"),
             description=t("Open the port and keep it open without manual work."),
         )
         auto_row = Adw.SwitchRow()
         auto_row.set_title(t("Configure automatically"))
-        auto_row.set_subtitle(t("Checks the port every time and opens it when needed"))
         auto_row.set_active(self.settings.manage_router)
-        router_group.add(auto_row)
+        router_page.add(auto_row)
 
         addr_row = Adw.EntryRow()
         addr_row.set_title(t("Router panel address"))
         addr_row.set_text(self.settings.router_address)
-        router_group.add(addr_row)
+        router_page.add(addr_row)
 
         user_row = Adw.EntryRow()
         user_row.set_title(t("Router username"))
         user_row.set_text(self.settings.router_username)
-        router_group.add(user_row)
+        router_page.add(user_row)
 
         pass_row = Adw.PasswordEntryRow()
         pass_row.set_title(t("Router password (optional)"))
@@ -880,14 +1300,14 @@ class DirinWindow(Adw.ApplicationWindow):
         pass_row.set_tooltip_text(
             t("The password stays on this computer with 0600 permissions")
         )
-        router_group.add(pass_row)
-        router_page.add(router_group)
-        dialog.add(router_page)
+        router_page.add(pass_row)
+        pages.add(router_page)
 
         def apply(*_a) -> None:
             s = self.settings
             selected = language_row.get_selected()
             code = LANGUAGES[min(selected, len(LANGUAGES) - 1)][0]
+            old_subnet = s.subnet
             s.port = int(port_row.get_value())
             subnet = subnet_row.get_text().strip()
             if subnet:
@@ -896,23 +1316,33 @@ class DirinWindow(Adw.ApplicationWindow):
                 if len(parts) == 2 and parts[1].isdigit():
                     base = parts[0]
                     s.host_ip = f"{base}.1"
-                    s.peer_ip = f"{base}.2"
             s.mtu = int(mtu_row.get_value())
-            s.share_lan = lan_row.get_active()
-            s.route_all = all_row.get_active()
-            s.peer_name = name_row.get_text().strip() or t("Friend")
+            s.share_lan = share_lan_row.get_active()
+            s.route_all = route_all_row.get_active()
+            s.peer_name = name_row.get_text().strip()
             s.manage_router = auto_row.get_active()
             s.router_address = addr_row.get_text().strip() or s.router_address
             s.router_username = user_row.get_text().strip() or s.router_username
             s.router_password = pass_row.get_text()
+            s.messenger_enabled = chat_row.get_active()
             s.save()
+            if s.subnet != old_subnet:
+                self.state.renumber(s.subnet, s.host_ip)
+                self.state.save()
             if code != s.language:
                 self.set_language_code(code)
             else:
                 self._toast(t("Settings saved"))
-            self.refresh()
+            if self.settings.host_enabled:
+                self._resync(t("Applying the new settings…"))
+            else:
+                self.refresh()
 
-        dialog.connect("closed", apply)
+        def close_cancel(*_a) -> None:
+            dialog.close()
+
+        save.connect("clicked", lambda *_: (apply(), dialog.close()))
+        cancel.connect("clicked", close_cancel)
         dialog.present(self)
 
     # -------------------------------------------------------------------- guest
@@ -971,6 +1401,65 @@ class DirinWindow(Adw.ApplicationWindow):
             t("File loaded: {endpoint}:{port}").format(endpoint=info.endpoint, port=n(info.port))
         )
 
+    def _code_changed(self) -> None:
+        """Say what the pasted string is before anyone presses Connect."""
+        if getattr(self, "profile_hint", None) is None:
+            return
+        text = self.profile_entry.get_text().strip()
+        if not text:
+            self.profile_hint.set_label("")
+            return
+        if sharecode.looks_like_profile(text):
+            try:
+                sharecode.decode_profile(text)
+            except sharecode.ShareCodeError as exc:
+                self.profile_hint.set_label(str(exc))
+                return
+            self.profile_hint.set_label(t("The code is complete; press Use code"))
+            return
+        normalised = sharecode.normalise(text)
+        if normalised.startswith(sharecode.PROFILE_PREFIX):
+            self.profile_hint.set_label(
+                t("The code is incomplete: copy the whole thing without a line break")
+            )
+            return
+        if normalised.startswith(sharecode.PREFIX):
+            self.profile_hint.set_label(
+                t("This is a D1 address code. It only says where to connect; use step 2.")
+            )
+            return
+        self.profile_hint.set_label(t("A D2 code starts with D2 and is one long line"))
+
+    def use_code(self) -> None:
+        """Build the whole guest config from one pasted D2 code."""
+        text = self.profile_entry.get_text().strip()
+        if not text:
+            self._toast(t("Nothing was entered"))
+            return
+        parsed = guest.parse_input(text)
+        if not parsed.ok:
+            self._toast(parsed.reason)
+            self._guest_log_line(parsed.reason)
+            return
+        if not parsed.used_code:
+            # A D1 code alone carries no keys, so the file stays the way in.
+            self._toast(parsed.reason or t("The code only carries the address. You also need the host public key or their config file."))
+            return
+        self._use_config_text(parsed.text, "D2 code")
+        self._host_public = ""
+        self.imported_name = "D2 code"
+        self.file_row.set_title(t("Code loaded"))
+        self.file_row.set_subtitle(
+            t("The code is ready; press Connect")
+        )
+        self.join_button.set_sensitive(True)
+        self._guest_log_line(
+            t("Code loaded: {endpoint}:{port}").format(
+                endpoint=parsed.endpoint, port=n(parsed.port)
+            )
+        )
+        self.profile_hint.set_label(t("The code is complete; press Use code"))
+
     def update_address(self) -> None:
         """Point the loaded config at a new address, keeping keys untouched."""
         code = self.code_entry.get_text().strip()
@@ -1015,6 +1504,8 @@ class DirinWindow(Adw.ApplicationWindow):
             port=info.port,
             host_public=values.get("publickey", ""),
             allowed=values.get("allowedips", ""),
+            subnet=guest.subnet_of(values.get("address", "")),
+            host_name=values.get("comment", ""),
             code=self.code_entry.get_text().strip(),
             source="file",
         )
@@ -1054,7 +1545,8 @@ class DirinWindow(Adw.ApplicationWindow):
         self.file_row.set_subtitle(
             t("You are connected to {endpoint}").format(endpoint=profile.endpoint)
         )
-        GLib.idle_add(self._poll_guest)
+        self._start_messenger()
+        self._poll_guest()
         return False
 
     def _poll_guest(self) -> bool:
@@ -1085,6 +1577,92 @@ class DirinWindow(Adw.ApplicationWindow):
     def _left(self) -> bool:
         self._set_guest_state("", t("The tunnel was closed"))
         return False
+
+    # --------------------------------------------------------------------- chat
+    def _start_messenger(self) -> None:
+        """Bind the messenger to the tunnel address of this machine."""
+        if not self.settings.messenger_enabled:
+            return
+        if self.messenger is not None and self.messenger.running:
+            return
+        bind = self._tunnel_ip()
+        if not bind:
+            return
+        self.messenger = messenger.Messenger(
+            self.settings,
+            self.state,
+            bind_ip=bind,
+            log=self._chat_log,
+            on_message=lambda _m: GLib.idle_add(self._render_chat),
+        )
+        self.messenger.start()
+        self._update_chat_state()
+
+    def _tunnel_ip(self) -> str:
+        if self.settings.host_enabled and netinfo.tunnel_running(self.settings.interface):
+            return self.settings.host_ip
+        state = guest.tunnel_state()
+        if state.get("up"):
+            values = guest.read_config(guest.load_saved_config())
+            address = values.get("address", "")
+            return address.split("/")[0].strip()
+        return ""
+
+    def _chat_log(self, text: str) -> None:
+        self._log(text)
+
+    def _update_chat_state(self) -> None:
+        if getattr(self, "chat_state", None) is None:
+            return
+        if self.messenger is not None and self.messenger.running:
+            self.chat_state.set_label(t("Ready"))
+            self.chat_detail.set_label(
+                t("Listening on {ip}:{port} inside the tunnel.").format(
+                    ip=self.messenger.bind_ip, port=n(self.messenger.port)
+                )
+            )
+        else:
+            self.chat_state.set_label(t("Not connected"))
+            self.chat_detail.set_label(
+                t("Start hosting or connect as a guest; the chat appears with the tunnel.")
+            )
+
+    def _render_chat(self) -> bool:
+        if getattr(self, "chat_buffer", None) is None or self.messenger is None:
+            return False
+        last = self.messenger.history[-1].id if self.messenger.history else ""
+        if last == self._last_chat_id:
+            return False
+        self._last_chat_id = last
+        self.chat_buffer.set_text("")
+        for message in self.messenger.history[-120:]:
+            meta = f"{message.sender} · {_clock(message.at)}\n"
+            end = self.chat_buffer.get_end_iter()
+            self.chat_buffer.insert_with_tags(end, meta, self.chat_tag_meta)
+            end = self.chat_buffer.get_end_iter()
+            self.chat_buffer.insert_with_tags(
+                end,
+                message.text + "\n\n",
+                self.chat_tag_mine if message.mine else self.chat_tag_theirs,
+            )
+        end_iter = self.chat_buffer.get_end_iter()
+        self.chat_view.scroll_to_iter(end_iter, 0.0, False, 0.0, 1.0)
+        self._update_chat_state()
+        return False
+
+    def send_chat(self) -> None:
+        text = self.chat_entry.get_text().strip()
+        if not text:
+            return
+        if self.messenger is None or not self.messenger.running:
+            self._toast(t("The tunnel is not up yet"))
+            return
+        sent = self.messenger.send_all(text)
+        if sent == 0:
+            self._toast(t("Nobody is connected on the tunnel"))
+            return
+        self.chat_entry.set_text("")
+        self._render_chat()
 
 
 class DirinApplication(Adw.Application):

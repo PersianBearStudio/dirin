@@ -24,6 +24,9 @@ class Check:
     detail: str
     level: str = UNKNOWN
     hint: str = ""
+    # A stable machine readable state (e.g. "peer_online"), because deciding on
+    # the translated detail text breaks as soon as the language changes.
+    state: str = ""
 
     @property
     def ok(self) -> bool:
@@ -96,10 +99,24 @@ def checks(
 
     if snap.tunnel_up:
         if snap.peer_online:
-            items.append(Check("tunnel", t("Tunnel"), t("is up and your friend is connected"), OK))
+            items.append(
+                Check(
+                    "tunnel",
+                    t("Tunnel"),
+                    t("is up and your friend is connected"),
+                    OK,
+                    state="peer_online",
+                )
+            )
         else:
             items.append(
-                Check("tunnel", t("Tunnel"), t("is up, waiting for your friend"), OK)
+                Check(
+                    "tunnel",
+                    t("Tunnel"),
+                    t("is up, waiting for your friend"),
+                    OK,
+                    state="waiting",
+                )
             )
     else:
         items.append(
@@ -109,6 +126,7 @@ def checks(
                 t("Tunnel is not running"),
                 WARN,
                 t("Start hosting turns the tunnel on"),
+                state="down",
             )
         )
 
@@ -225,7 +243,7 @@ def headline(items: list[Check]) -> tuple[str, str]:
     if not any(c.key == "tunnel" for c in items):
         return (t("Preparing…"), "")
     tunnel = next((c for c in items if c.key == "tunnel"), None)
-    if tunnel is not None and "friend is connected" in tunnel.detail:
+    if tunnel is not None and tunnel.state == "peer_online":
         return (t("Your friend is connected"), t("The tunnel is up"))
     return (t("Everything is ready"), t("Send the share code to your friend"))
 
