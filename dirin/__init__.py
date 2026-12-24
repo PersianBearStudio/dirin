@@ -18,6 +18,6 @@ Modules:
     engine     the workflow shared by the window and the background watcher
 """
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 APP_NAME = "Dirin"
 APP_TAGLINE = "شبکه‌ی خودت، از هر جا"

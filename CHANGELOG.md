@@ -4,6 +4,54 @@ All notable changes to Dirin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-24
+
+Whole-profile codes and a tidier host. The old `D1` code format is gone; only
+`D2` is accepted now, so a code carries everything a guest needs.
+
+### Added
+
+- **Whole-profile codes (`D2…`)**: one pasted string carries the endpoint, both
+  keys, the tunnel address, the MTU and the routes. The guest no longer moves a
+  `dirin.conf` file around, and the window builds the config itself.
+- **Several peers per host**: the host config keeps one `[Peer]` block per
+  person, can add and remove them, and never reuses an address that was handed
+  out before.
+- **Built-in messenger** over the tunnel. It derives one shared key from both
+  sides, listens only inside the tunnel range, and never writes messages to disk.
+- **Chat and settings screens**: the settings dialog now has a real Save and
+  Cancel, so closing it no longer stores whatever was typed.
+- **Hosting stop**: the root helper takes a `down` action, so hosting can be
+  turned off without editing the config by hand.
+- **Linux guest note** (`README-linux.txt`) for bringing the config up with
+  `wg-quick` when the app is not installed.
+
+### Changed
+
+- The share code signature now covers the peer count, and the interface name in
+  a guest config is normalised before it is written.
+- The guest root helper checks the interface name against a closed pattern and
+  keeps the config path under `/etc/wireguard`; a bad name is reported in
+  Persian instead of raising a traceback.
+- Every string and both READMEs were refreshed for the new screens.
+- The Windows client accepts `D2` codes as well.
+
+### Fixed
+
+- `route_all` left the host's own tunnel address out when it was not set
+  explicitly.
+- The watcher passed the wrong argument to `write_configs()`, so it could not
+  rewrite a changed config.
+- The guest window called a function that did not exist when a `D2` code was
+  pasted, so Connect never became enabled.
+- Old `D1` codes were accepted on some paths after the signature change; they
+  are refused everywhere now.
+
+### Removed
+
+- Support for the old `D1` share code. Nothing was released with enough reach
+  to leave a code in anyone's hands.
+
 ## [1.0.0] - 2026-12-22
 
 First release. Everything below works without an account, a relay or any

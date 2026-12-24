@@ -122,7 +122,7 @@ Nothing else is installed. No Dirin client is required: the bundle is a normal
 ### From the package (recommended)
 
 ```bash
-sudo apt install ./dirin_1.0.0_amd64.deb    # pulls GTK4, libadwaita, WireGuard
+sudo apt install ./dirin_1.0.1_amd64.deb    # pulls GTK4, libadwaita, WireGuard
 dirin                                       # or start "Dirin" from the menu
 ```
 

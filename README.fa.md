@@ -92,7 +92,7 @@
 ### از بسته (پیشنهادی)
 
 ```bash
-sudo apt install ./dirin_1.0.0_amd64.deb    # GTK4، libadwaita و WireGuard را می‌آورد
+sudo apt install ./dirin_1.0.1_amd64.deb    # GTK4، libadwaita و WireGuard را می‌آورد
 dirin                                       # یا «Dirin» را از منو اجرا کن
 ```
 
