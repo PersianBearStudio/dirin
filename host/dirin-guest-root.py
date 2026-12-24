@@ -19,6 +19,7 @@ from pathlib import Path
 
 WG_DIR = Path("/etc/wireguard")
 DEFAULT_IFACE = "dirin0"
+IFACE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,14}$")
 
 
 def run(cmd: list[str], timeout: int = 90) -> tuple[int, str]:
@@ -31,7 +32,19 @@ def run(cmd: list[str], timeout: int = 90) -> tuple[int, str]:
 
 def interface_of(text: str) -> str:
     match = re.search(r"^\s*#\s*dirin-iface:\s*(\S+)", text, re.M)
-    return match.group(1) if match else DEFAULT_IFACE
+    if not match:
+        return DEFAULT_IFACE
+    name = match.group(1)
+    if not IFACE_RE.match(name):
+        raise ValueError(f"نام اینترفیس نامعتبر است: {name!r}")
+    return name
+
+
+def conf_path(iface: str) -> Path:
+    target = (WG_DIR / f"{iface}.conf").resolve()
+    if target.parent != WG_DIR.resolve():
+        raise ValueError(f"مسیر از {WG_DIR} خارج می‌شود")
+    return target
 
 
 def up(source: str) -> int:
@@ -46,13 +59,17 @@ def up(source: str) -> int:
     except OSError as exc:
         print(f"خواندن کانفیگ ممکن نشد: {exc}", file=sys.stderr)
         return 1
-    iface = interface_of(text)
+    try:
+        iface = interface_of(text)
+        target = conf_path(iface)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     WG_DIR.mkdir(parents=True, exist_ok=True)
     try:
         WG_DIR.chmod(0o700)
     except OSError:
         pass
-    target = WG_DIR / f"{iface}.conf"
     if target.exists():
         run(["wg-quick", "down", iface], timeout=60)
     tmp = target.with_suffix(".conf.tmp")
@@ -74,8 +91,15 @@ def down(iface: str = DEFAULT_IFACE) -> int:
     if os.geteuid() != 0:
         print("این دستور باید با دسترسی مدیر اجرا شود", file=sys.stderr)
         return 1
+    if not IFACE_RE.match(iface):
+        print("نام اینترفیس نامعتبر است", file=sys.stderr)
+        return 1
+    try:
+        target = conf_path(iface)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     code, out = run(["wg-quick", "down", iface], timeout=60)
-    target = WG_DIR / f"{iface}.conf"
     try:
         if target.is_file():
             target.unlink()
