@@ -98,7 +98,7 @@ Section: net
 Priority: optional
 Architecture: $ARCH
 Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-4.0 (>= 4.10), gir1.2-adw-1 (>= 1.4), wireguard-tools, iproute2, pkexec | policykit-1
-Recommends: firewalld
+Recommends: firewalld | ufw | nftables | iptables
 Suggests: network-manager
 Maintainer: PersianBear Studio <persianbearstudio@users.noreply.github.com>
 Installed-Size: $SIZE
