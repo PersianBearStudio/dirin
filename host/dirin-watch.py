@@ -31,7 +31,7 @@ def once(verbose: bool = False) -> int:
     changed = engine.refresh_endpoint(conf, st)
     if changed:
         netinfo.log(f"endpoint {before} -> {st.endpoint}")
-        _, peer_path = st.write_configs(conf)
+        st.write_configs(conf)
         try:
             engine.build_client_bundle(conf, st)
         except (OSError, ValueError) as exc:
