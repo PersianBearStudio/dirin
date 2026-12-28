@@ -4,6 +4,22 @@ All notable changes to Dirin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-27
+
+Two crashes out of the way: the People page builds again and the status panel
+no longer logs an internal error.
+
+### Fixed
+
+- **The People page crashed while the window was built.** The sharing-settings
+  block was added straight to the page instead of to a preferences group, so
+  opening Dirin raised a `TypeError` and no window appeared. It now sits in its
+  own group, like every other block.
+- **The log panel reported a missing function.** The engine asked for
+  `netinfo.peer_handshake_all()`, which did not exist, so every refresh wrote an
+  internal error into the log panel. The function is there now and reads the
+  newest handshake from both tunnel interfaces.
+
 ## [1.0.1] - 2026-12-24
 
 Whole-profile codes and a tidier host. The old `D1` code format is gone; only

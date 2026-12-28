@@ -29,8 +29,8 @@
     Show the people who may connect, with their last handshake.
 
 .PARAMETER Connect
-    Join someone else's network: a D1- share code, an IPv4 address or a whole
-    dirin.conf file path.
+    Join someone else's network: a D2- whole-profile code, an IPv4 address or
+    a whole dirin.conf file path.
 
 .PARAMETER Status
     Show what this PC is doing: hosting, guest, or nothing.
@@ -48,7 +48,7 @@
     .\Dirin-Client.ps1 -Stop
 
 .EXAMPLE
-    .\Dirin-Client.ps1 -Connect D1-9K2M-4QX7-RT3B-VN8W
+    .\Dirin-Client.ps1 -Connect D2-...
 #>
 
 [CmdletBinding()]
@@ -228,25 +228,33 @@ function ConvertFrom-Base32 {
     $map['I'] = 1
     $map['L'] = 1
 
-    $buffer = 0
-    $bits = 0
-    $bytes = New-Object 'System.Collections.Generic.List[byte]'
+    $value = [System.Numerics.BigInteger]::Zero
     foreach ($ch in $Text.ToUpperInvariant().ToCharArray()) {
         $key = [string]$ch
         if (-not $map.ContainsKey($key)) {
             throw "نویسهٔ «$ch» در کد مجاز نیست."
         }
-        $buffer = ($buffer -shl 5) -bor $map[$key]
-        $bits += 5
-        while ($bits -ge 8) {
-            $bits -= 8
-            $bytes.Add([byte](($buffer -shr $bits) -band 0xFF))
-        }
+        $value = ($value -shl 5) -bor [System.Numerics.BigInteger]$map[$key]
     }
-    if ($bytes.Count -ne $ByteCount) {
+
+    # Base32 pads with zero bits at the front, e.g. 91 bytes use 146 characters.
+    $pad = ($Text.Length * 5) - ($ByteCount * 8)
+    if ($pad -lt 0 -or $pad -gt 4) {
         throw 'طول کد درست نیست.'
     }
-    return $bytes.ToArray()
+    if ($pad -gt 0) {
+        $mask = ([System.Numerics.BigInteger]::One -shl ($ByteCount * 8)) - [System.Numerics.BigInteger]::One
+        $value = $value -band $mask
+    }
+
+    $raw = $value.ToByteArray()
+    $bytes = New-Object 'System.Collections.Generic.List[byte]'
+    for ($i = 0; $i -lt $ByteCount; $i++) {
+        if ($i -lt $raw.Length) { $bytes.Add($raw[$i]) } else { $bytes.Add([byte]0) }
+    }
+    $result = $bytes.ToArray()
+    [Array]::Reverse($result)
+    return $result
 }
 
 function ConvertTo-Base32 {
@@ -265,79 +273,210 @@ function ConvertTo-Base32 {
     return (-join $chars)
 }
 
-function Get-MacKey {
-    param([string]$HostPublicKey)
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try {
-        $payload = [Text.Encoding]::UTF8.GetBytes("dirin-share-v1|$HostPublicKey")
-        return $sha.ComputeHash($payload)
-    } finally {
-        $sha.Dispose()
-    }
-}
+function ConvertTo-PlainCode {
+    param([string]$Code)
 
-function ConvertFrom-ShareCode {
-    param([string]$Code, [string]$HostPublicKey, [int]$Peers = 0)
-
-    $clean = ($Code.ToUpperInvariant() -replace '[\s\-]', '')
+    # Upper case, Latin digits, and none of the decoration people paste in.
+    $clean = $Code.ToUpperInvariant()
     $clean = $clean -replace '[۰-۹]', { [string]([int][char]$_.Value - 0x06F0) }
     $clean = $clean -replace '[٠-٩]', { [string]([int][char]$_.Value - 0x0660) }
     $clean = $clean -replace '٪', ''
-
-    if (-not $clean.StartsWith('D1')) { throw 'کد باید با D1 شروع شود.' }
-    $payload = $clean.Substring(2)
-    if ($payload.Length -ne 16) {
-        throw "طول کد باید ۱۶ نویسه باشد (الان $($payload.Length) نویسه است)."
-    }
-
-    $data = ConvertFrom-Base32 -Text $payload -ByteCount 10
-    $body = $data[0..5]
-    $mac = $data[6..9]
-
-    $candidates = @($Peers, 0, 1) | Select-Object -Unique
-    $hmac = New-Object Security.Cryptography.HMACSHA256 (,(Get-MacKey -HostPublicKey $HostPublicKey))
-    try {
-        foreach ($count in $candidates) {
-            $message = New-Object 'System.Collections.Generic.List[byte]'
-            $message.AddRange([byte[]]$body)
-            $message.Add([byte]$count)
-            $expected = $hmac.ComputeHash($message.ToArray())
-            $diff = 0
-            for ($i = 0; $i -lt 4; $i++) { $diff = $diff -bor ($expected[$i] -bxor $mac[$i]) }
-            if ($diff -eq 0) {
-                $ip = '{0}.{1}.{2}.{3}' -f $body[0], $body[1], $body[2], $body[3]
-                $port = ($body[4] -shl 8) -bor $body[5]
-                return [pscustomobject]@{ Address = $ip; Port = [int]$port; Peers = $count }
-            }
-        }
-    } finally {
-        $hmac.Dispose()
-    }
-    throw 'کد با این تونل هم‌خوان نیست: یا اشتباه تایپ شده یا مال سیستم دیگری است.'
+    $clean = $clean -replace '[\s\-]', ''
+    return $clean
 }
 
-function New-ShareCode {
-    param([string]$Address, [int]$Port, [string]$HostPublicKey, [int]$Peers)
+function Get-Ipv4NetworkText {
+    param([byte[]]$Bytes, [int]$Prefix)
 
-    $parts = $Address.Split('.')
-    if ($parts.Count -ne 4) { throw 'آدرس IP معتبر نیست.' }
+    # Mask the four bytes down to the network, so 192.168.1.37/24 prints as 192.168.1.0/24.
+    $value = ([long]$Bytes[0] -shl 24) -bor ([long]$Bytes[1] -shl 16) -bor ([long]$Bytes[2] -shl 8) -bor [long]$Bytes[3]
+    $mask = ([long]4294967295 -shl (32 - $Prefix)) -band [long]4294967295
+    if ($Prefix -eq 0) { $mask = 0 }
+    $net = $value -band $mask
+    return ('{0}.{1}.{2}.{3}/{4}' -f (($net -shr 24) -band 0xFF), (($net -shr 16) -band 0xFF), (($net -shr 8) -band 0xFF), ($net -band 0xFF), $Prefix)
+}
+
+function Get-ProfileAllowedIps {
+    param($Profile)
+
+    if ($Profile.RouteAll) { return '0.0.0.0/0' }
+    $parts = $Profile.Address.Split('/')
+    $bytes = ([Net.IPAddress]::Parse($parts[0])).GetAddressBytes()
+    $items = New-Object 'System.Collections.Generic.List[string]'
+    $items.Add((Get-Ipv4NetworkText -Bytes $bytes -Prefix ([int]$parts[1])))
+    if ($Profile.ShareLan -and $Profile.Lan -and -not $items.Contains($Profile.Lan)) {
+        $items.Add($Profile.Lan)
+    }
+    return ($items -join ', ')
+}
+
+function ConvertFrom-ProfileCode {
+    param([string]$Code)
+
+    # A D2 code carries the whole profile: endpoint, both keys, address, MTU and routes.
+    $clean = ConvertTo-PlainCode -Code $Code
+    if (-not $clean.StartsWith('D2')) { throw 'این کد کامل پروفایل نیست.' }
+    $payload = $clean.Substring(2)
+    if ($payload.Length -ne 146) {
+        throw "کد کامل نیست: باید ۱۴۶ نویسه باشد (الان $($payload.Length) نویسه است). کل کد را یک‌جا کپی کن."
+    }
+
+    $data = ConvertFrom-Base32 -Text $payload -ByteCount 91
+    $body = [byte[]]$data[0..85]
+    $mac = [byte[]]$data[86..90]
+
+    if ($body[0] -ne 0x44 -or $body[1] -ne 2) {
+        throw 'این کد با نسخهٔ دیگری از دیرین ساخته شده است.'
+    }
+
+    # The profile code is signed with the raw host public key.
+    $hostRaw = [byte[]]$body[15..46]
+    $hmac = New-Object Security.Cryptography.HMACSHA256 (,$hostRaw)
+    try { $expected = $hmac.ComputeHash($body) } finally { $hmac.Dispose() }
+    $diff = 0
+    for ($i = 0; $i -lt 5; $i++) { $diff = $diff -bor ($expected[$i] -bxor $mac[$i]) }
+    if ($diff -ne 0) {
+        throw 'کد نمی‌خواند: یا اشتباه تایپ شده یا مال سیستم دیگری است.'
+    }
+
+    $endpoint = '{0}.{1}.{2}.{3}' -f $body[2], $body[3], $body[4], $body[5]
+    $port = ([int]$body[6] -shl 8) -bor [int]$body[7]
+    $address = '{0}.{1}.{2}.{3}/{4}' -f $body[8], $body[9], $body[10], $body[11], $body[12]
+    $mtu = ([int]$body[13] -shl 8) -bor [int]$body[14]
+    if ($mtu -lt 1280) { $mtu = 1380 }
+
+    $lan = ''
+    $lanPrefix = [int]$body[83]
+    if ($lanPrefix -gt 0) {
+        $lan = Get-Ipv4NetworkText -Bytes ([byte[]]$body[79..82]) -Prefix $lanPrefix
+    }
+    $flags = [int]$body[84]
+
+    return [pscustomobject]@{
+        Endpoint      = $endpoint
+        Port          = [int]$port
+        Address       = $address
+        Mtu           = [int]$mtu
+        HostPublicKey = [Convert]::ToBase64String($hostRaw)
+        PrivateKey    = [Convert]::ToBase64String([byte[]]$body[47..78])
+        Lan           = $lan
+        ShareLan      = (($flags -band 1) -ne 0)
+        RouteAll      = (($flags -band 2) -ne 0)
+    }
+}
+
+function New-ProfileConfText {
+    param($Profile)
+
+    # Same layout the Linux guest writes, so both sides read the same file.
+    $parts = $Profile.Address.Split('/')
+    $bytes = ([Net.IPAddress]::Parse($parts[0])).GetAddressBytes()
+    $networkText = Get-Ipv4NetworkText -Bytes $bytes -Prefix ([int]$parts[1])
+    $base = $networkText.Split('/')[0]
+    $prefix = [int]$parts[1]
+    $value = ([long]$bytes[0] -shl 24) -bor ([long]$bytes[1] -shl 16) -bor ([long]$bytes[2] -shl 8) -bor [long]$bytes[3]
+    $mask = ([long]4294967295 -shl (32 - $prefix)) -band [long]4294967295
+    if ($prefix -eq 0) { $mask = 0 }
+    $hostValue = (($value -band $mask) + 1)
+    $hostIp = '{0}.{1}.{2}.{3}' -f (($hostValue -shr 24) -band 0xFF), (($hostValue -shr 16) -band 0xFF), (($hostValue -shr 8) -band 0xFF), ($hostValue -band 0xFF)
+
+    $lines = @(
+        '[Interface]',
+        '# Dirin: built from a code, no file needed',
+        "PrivateKey = $($Profile.PrivateKey)",
+        "Address = $($Profile.Address)",
+        "MTU = $($Profile.Mtu)",
+        '',
+        '[Peer]',
+        "# Dirin host $hostIp",
+        "PublicKey = $($Profile.HostPublicKey)",
+        "Endpoint = $($Profile.Endpoint):$($Profile.Port)",
+        "AllowedIPs = $(Get-ProfileAllowedIps -Profile $Profile)",
+        'PersistentKeepalive = 25'
+    )
+    return (($lines -join "`r`n") + "`r`n")
+}
+
+function New-ProfileCode {
+    param(
+        [string]$Endpoint,
+        [int]$Port,
+        [string]$Address,
+        [int]$Mtu,
+        [string]$HostPublicKey,
+        [string]$PrivateKey,
+        [string]$Lan = '',
+        [bool]$ShareLan = $false,
+        [bool]$RouteAll = $false
+    )
+
+    # Builds the D2 code the host hands out; the byte layout must match sharecode.py.
+    $addressBytes = $null
+    if (-not [Net.IPAddress]::TryParse($Endpoint, [ref]$addressBytes)) {
+        throw 'آدرس عمومی معتبر نیست.'
+    }
+    if ($addressBytes.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) {
+        throw 'فقط IPv4 پشتیبانی می‌شود.'
+    }
+    if ($Port -lt 1 -or $Port -gt 65535) { throw 'پورت درست نیست.' }
+
+    $iface = $Address.Split('/')
+    $ifaceBytes = $null
+    if ($iface.Count -ne 2 -or -not [Net.IPAddress]::TryParse($iface[0], [ref]$ifaceBytes)) {
+        throw 'آدرس تونل معتبر نیست.'
+    }
+    $prefix = [int]$iface[1]
+    if ($prefix -lt 0 -or $prefix -gt 32) { throw 'طول پیشوند آدرس تونل درست نیست.' }
+
+    $hostRaw = [Convert]::FromBase64String($HostPublicKey)
+    $privateRaw = [Convert]::FromBase64String($PrivateKey)
+    if ($hostRaw.Length -ne 32 -or $privateRaw.Length -ne 32) { throw 'کلید وایرف‌گارد درست نیست.' }
+
+    $lanBytes = [byte[]]@(0, 0, 0, 0)
+    $lanPrefix = 0
+    if ($ShareLan -and $Lan) {
+        $lanParts = $Lan.Split('/')
+        $parsedLan = $null
+        if ($lanParts.Count -eq 2 -and [Net.IPAddress]::TryParse($lanParts[0], [ref]$parsedLan)) {
+            $raw = $parsedLan.GetAddressBytes()
+            $lanPrefix = [int]$lanParts[1]
+            $mask = ([long]4294967295 -shl (32 - $lanPrefix)) -band [long]4294967295
+            if ($lanPrefix -eq 0) { $mask = 0 }
+            $value = ([long]$raw[0] -shl 24) -bor ([long]$raw[1] -shl 16) -bor ([long]$raw[2] -shl 8) -bor [long]$raw[3]
+            $net = $value -band $mask
+            $lanBytes = [byte[]]@((($net -shr 24) -band 0xFF), (($net -shr 16) -band 0xFF), (($net -shr 8) -band 0xFF), ($net -band 0xFF))
+        }
+    }
+    $flags = 0
+    if ($ShareLan) { $flags = $flags -bor 1 }
+    if ($RouteAll) { $flags = $flags -bor 2 }
+
     $body = New-Object 'System.Collections.Generic.List[byte]'
-    foreach ($part in $parts) { $body.Add([byte][int]$part) }
+    $body.Add([byte]0x44)
+    $body.Add([byte]2)
+    $body.AddRange($addressBytes.GetAddressBytes())
     $body.Add([byte](($Port -shr 8) -band 0xFF))
     $body.Add([byte]($Port -band 0xFF))
+    $body.AddRange($ifaceBytes.GetAddressBytes())
+    $body.Add([byte]$prefix)
+    $body.Add([byte](($Mtu -shr 8) -band 0xFF))
+    $body.Add([byte]($Mtu -band 0xFF))
+    $body.AddRange($hostRaw)
+    $body.AddRange($privateRaw)
+    $body.AddRange($lanBytes)
+    $body.Add([byte]$lanPrefix)
+    $body.Add([byte]$flags)
+    $body.Add([byte]0)
 
-    $message = New-Object 'System.Collections.Generic.List[byte]'
-    $message.AddRange($body.ToArray())
-    $message.Add([byte]$Peers)
+    if ($body.Count -ne 86) { throw 'ساخت کد انجام نشد.' }
 
-    $hmac = New-Object Security.Cryptography.HMACSHA256 (,(Get-MacKey -HostPublicKey $HostPublicKey))
-    try { $mac = $hmac.ComputeHash($message.ToArray()) } finally { $hmac.Dispose() }
+    $hmac = New-Object Security.Cryptography.HMACSHA256 (,$hostRaw)
+    try { $digest = $hmac.ComputeHash($body.ToArray()) } finally { $hmac.Dispose() }
 
     $all = New-Object 'System.Collections.Generic.List[byte]'
     $all.AddRange($body.ToArray())
-    $all.AddRange([byte[]]$mac[0..3])
-    $text = ConvertTo-Base32 -Bytes $all.ToArray()
-    return 'D1-' + (($text -split '(.{4})' | Where-Object { $_ }) -join '-')
+    $all.AddRange([byte[]]$digest[0..4])
+    return 'D2' + (ConvertTo-Base32 -Bytes $all.ToArray())
 }
 
 function Resolve-Target {
@@ -348,7 +487,10 @@ function Resolve-Target {
 
     $normalised = ($value.ToUpperInvariant() -replace '[\s\-]', '')
     if ($normalised.StartsWith('D1')) {
-        return ConvertFrom-ShareCode -Code $value -HostPublicKey $HostPublicKey -Peers $Peers
+        throw 'کدهای قدیمی D1 دیگر پذیرفته نمی‌شوند. از دوستت یک کد تازه D2-… بگیر.'
+    }
+    if ($normalised.StartsWith('D2')) {
+        return ConvertFrom-ProfileCode -Code $value
     }
 
     $address = $null
@@ -361,7 +503,7 @@ function Resolve-Target {
     }
     $parsed = $null
     if (-not [Net.IPAddress]::TryParse($address, [ref]$parsed)) {
-        throw 'یک کد D1-… یا آدرس IPv4 (مثل 188.211.49.34) وارد کن.'
+        throw 'یک کد D2-… یا آدرس IPv4 (مثل 188.211.49.34) وارد کن.'
     }
     if ($port -and ($port -lt 1 -or $port -gt 65535)) { throw 'پورت درست نیست.' }
     return [pscustomobject]@{ Address = $address; Port = $port; Peers = $Peers }
@@ -638,7 +780,8 @@ function Show-People {
             }
         }
         $flag = if ($peer.enabled -eq $false) { ' (غیرفعال)' } else { '' }
-        Say ("{0,-14} {1,-14} {2}{3}" -f $peer.name, $peer.ip, ($ago ? $ago : 'هرگز وصل نشده'), $flag)
+        $when = if ($ago) { $ago } else { 'هرگز وصل نشده' }
+        Say ("{0,-14} {1,-14} {2}{3}" -f $peer.name, $peer.ip, $when, $flag)
     }
 }
 
@@ -648,30 +791,26 @@ function Get-BundleFiles {
     if (-not (Test-Path -LiteralPath $script:OutDir)) {
         New-Item -ItemType Directory -Path $script:OutDir -Force | Out-Null
     }
-    $network = [pscustomobject]@{ Base = '10.8.0'; Prefix = 24; HostIp = '10.8.0.1' }
-    $count = @($State.peers | Where-Object { $_.enabled -ne $false }).Count
     $written = New-Object 'System.Collections.Generic.List[string]'
 
     foreach ($peer in $State.peers) {
         if ($peer.enabled -eq $false) { continue }
         $safe = ($peer.name -replace '[^\w\-]', '_')
-        $conf = @(
-            '[Interface]',
-            '# Dirin',
-            "PrivateKey = $($peer.private)",
-            "Address = $($peer.ip)/24",
-            'MTU = 1380',
-            '',
-            '[Peer]',
-            '# Dirin host',
-            "PublicKey = $($State.host_public)",
-            "Endpoint = ${Endpoint}:$Port",
-            "AllowedIPs = 10.8.0.0/24",
-            'PersistentKeepalive = 25'
-        )
-        $path = Join-Path $script:DirinDir "peers\$safe.conf"
-        Write-SecureFile -Path $path -Text (($conf -join "`r`n") + "`r`n")
-        $written.Add($path)
+        $profile = New-ProfileCode -Endpoint $Endpoint -Port $Port `
+            -Address "$($peer.ip)/24" -Mtu 1380 `
+            -HostPublicKey $State.host_public -PrivateKey $peer.private `
+            -Lan ([string]$State.lan) -ShareLan ([bool]$State.share_lan) `
+            -RouteAll ([bool]$State.route_all)
+
+        $confPath = Join-Path $script:OutDir "$safe-dirin.conf"
+        Write-SecureFile -Path $confPath -Text (New-ProfileConfText -Profile $profile)
+        $written.Add($confPath)
+
+        # The code is enough by itself; the conf file is there for people who want one.
+        $codePath = Join-Path $script:OutDir "$safe-share-code.txt"
+        $encoding = New-Object Text.UTF8Encoding($false)
+        [IO.File]::WriteAllText($codePath, $profile, $encoding)
+        $written.Add($codePath)
     }
     return $written
 }
@@ -719,9 +858,9 @@ function Start-Hosting {
         Install-Tunnel -Paths $paths -ConfPath $script:HostConf
     }
 
-    $code = New-ShareCode -Address $endpoint -Port $Port -HostPublicKey $state.host_public -Peers $active.Count
+    # Every person gets their own D2 code below; there is no shared code any more.
     Say "آدرس عمومی: $endpoint"
-    Say "کد اشتراک:  $code"
+    Say 'هر نفر کد و فایل خودش را دارد؛ کد یکی برای دیگری کار نمی‌کند.'
 
     $files = Get-BundleFiles -State $state -Endpoint $endpoint
     Ok "بسته‌ها آماده شدند در $script:OutDir"
@@ -753,10 +892,21 @@ function Connect-Tunnel {
     $confPath = Join-Path $script:DirinDir "$($script:TunnelName).conf"
 
     $hostKey = ''
+    $freshProfile = $null
     if ($Target -and (Test-Path -LiteralPath $Target) -and $Target.ToLower().EndsWith('.conf')) {
         Copy-Item -LiteralPath $Target -Destination $confPath -Force
         & icacls.exe $confPath /inheritance:r /grant:r '*S-1-5-32-544:F' '*S-1-5-18:F' | Out-Null
         Say "فایل کانفیگ نصب شد: $Target"
+    } elseif ($Target -and $Target.Trim().ToUpperInvariant().StartsWith('D2')) {
+        # A whole-profile code needs no existing file: the code itself builds the config.
+        try {
+            $freshProfile = ConvertFrom-ProfileCode -Code $Target
+        } catch {
+            Bad (Get-ErrorText $_)
+            return $false
+        }
+        Write-SecureFile -Path $confPath -Text (New-ProfileConfText -Profile $freshProfile)
+        Say "پروفایل از کد ساخته شد: $($freshProfile.Endpoint):$($freshProfile.Port)"
     } elseif (-not (Test-Path -LiteralPath $confPath)) {
         Bad 'هیچ فایل کانفیگی نیست.'
         Say 'یک فایل dirin.conf کنار این اسکریپت بگذار یا مسیرش را بده.'

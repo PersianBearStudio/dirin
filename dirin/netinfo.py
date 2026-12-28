@@ -265,6 +265,23 @@ def peer_handshake(iface: str) -> list[dict]:
     return peers
 
 
+def peer_handshake_all(ifaces: tuple[str, ...] = ("dirin", "dirin-guest")) -> dict[str, int | None]:
+    """Newest handshake for every peer key, across the interfaces we own.
+
+    Values are seconds since the handshake, or None when the peer never
+    completed one. A peer seen on more than one interface keeps the newest.
+    """
+    seen: dict[str, int | None] = {}
+    for iface in ifaces:
+        for row in peer_handshake(iface):
+            key = row["public_key"]
+            age = row["seconds_ago"]
+            previous = seen.get(key)
+            if key not in seen or (age is not None and (previous is None or age < previous)):
+                seen[key] = age
+    return seen
+
+
 def log(message: str, level: str = "info") -> None:
     """Append a line to the private log. Never raises."""
     try:

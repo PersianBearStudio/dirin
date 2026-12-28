@@ -560,9 +560,11 @@ class DirinWindow(Adw.ApplicationWindow):
         page.add(intro)
 
         self.people_note = label("", ("caption", "dim-label"), wrap=True)
+        note_group = Adw.PreferencesGroup(title=t("Sharing settings"))
         note_card = Card(t("Sharing settings"))
         note_card.add(self.people_note)
-        page.add(note_card)
+        note_group.add(note_card)
+        page.add(note_group)
 
         log_group = Adw.PreferencesGroup(title=t("Log"))
         log_card = Card(t("Recent events"), icon_name="utilities-terminal-symbolic")
