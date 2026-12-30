@@ -360,7 +360,7 @@ dirin/
     paths.py       پوشه‌ی کانفیگ، نوشتن امن، سانسور
     keys.py        ساخت جفت کلید WireGuard (با wg یا پایتون خالص)
     wgconf.py      خواندن/نوشتن گویش فایل .conf
-    sharecode.py   کدهای D1-XXXX: کد کردن، باز کردن، اعتبارسنجی
+    sharecode.py   کدهای نشانی D1 و کدهای پروفایل کامل D2: کد کردن، باز کردن، اعتبارسنجی
     netinfo.py     IP عمومی با رأی اکثریت، بررسی CGNAT، دست‌دهی همتا
     settings.py    settings.ini + secrets.ini
     state.py       جفت کلیدها، مقصد، کانفیگ‌های ساخته‌شده
@@ -373,8 +373,12 @@ dirin/
     dirin-watch.py watcher IP عمومی، یک‌بار یا --loop
   packaging/
     dirin-watch.service, dirin-watch.timer   واحدهای systemd با @DIRIN_DIR@ / @DIRIN_USER@
+    build-deb.sh                             ساخت dist/dirin_<version>_amd64.deb
+    windows/                                 اسکریپت NSIS، آیکون و توضیح نصب‌کننده‌ی ویندوز
+    build-windows-installer.sh               ساخت dist/setup.exe با NSIS (بومی یا Wine)
   client/          سورس‌هایی که داخل بسته‌ی ویندوز کپی می‌شوند
   tests/           مجموعه‌ی pytest
+    d2/                                      فیکسچرها، سازنده و آزمون رفت‌وبرگشت PowerShell برای D2
   dist/            بسته‌های ساخته‌شده (در git نادیده گرفته می‌شود)
 ```
 

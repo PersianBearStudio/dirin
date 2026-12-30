@@ -479,7 +479,7 @@ dirin/
     paths.py       config dir, secret-safe writes, redaction
     keys.py        WireGuard keypair generation (wg or pure Python)
     wgconf.py      the .conf dialect reader/writer
-    sharecode.py   D1-XXXX codes: encode, decode, validate
+    sharecode.py   D1 address codes and D2 whole-profile codes
     netinfo.py     public IP by majority vote, CGNAT check, peer handshake
     settings.py    settings.ini + secrets.ini
     state.py       key pairs, endpoint, generated configs
@@ -492,8 +492,12 @@ dirin/
     dirin-watch.py public-IP watcher, oneshot or --loop
   packaging/
     dirin-watch.service, dirin-watch.timer   systemd units with @DIRIN_DIR@ / @DIRIN_USER@
+    build-deb.sh                             builds dist/dirin_<version>_amd64.deb
+    windows/                                 NSIS script, icon and notes for the Windows installer
+    build-windows-installer.sh               builds dist/setup.exe with NSIS (native or Wine)
   client/          sources copied into the Windows bundle
   tests/           pytest suite
+    d2/                                      D2 fixtures, generator and PowerShell round-trip check
   dist/            generated bundles (git-ignored)
 ```
 
