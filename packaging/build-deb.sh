@@ -1,18 +1,30 @@
 #!/usr/bin/env bash
-# Build the installable .deb for Dirin. Run from the project root.
+# Build the installable .deb for Dirin (Rust + Tauri). Run from the project root.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="${VERSION:-$(/usr/bin/python3 -c 'import sys; sys.path.insert(0,"."); from dirin import __version__; print(__version__)')}"
+VERSION="${VERSION:-$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)}"
 ARCH="${ARCH:-amd64}"
 NAME="dirin"
-APP_ID="io.github.PersianBearStudio.Dirin"
+APP_ID="studio.persianbear.dirin"
 PKG="build/${NAME}_${VERSION}_${ARCH}"
 OUT="dist"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+BIN_DIR="$TARGET_DIR/release"
 
-rm -rf "build"
+echo "Building Dirin $VERSION ($ARCH) with Rust..."
+cargo build --release --locked -p dirin-app -p dirin-mcp -p dirin-helper
+
+for bin in dirin dirin-mcp dirin-helper; do
+    if [ ! -x "$BIN_DIR/$bin" ]; then
+        echo "error: missing $BIN_DIR/$bin" >&2
+        exit 1
+    fi
+done
+
+rm -rf "build/${NAME}_${VERSION}_${ARCH}"
 mkdir -p "$PKG/DEBIAN" \
          "$PKG/usr/lib/dirin" \
          "$PKG/usr/bin" \
@@ -21,16 +33,11 @@ mkdir -p "$PKG/DEBIAN" \
          "$PKG/usr/lib/systemd/system" \
          "$PKG/usr/share/polkit-1/actions"
 
-# ---- app ---------------------------------------------------------------
-install -d "$PKG/usr/lib/dirin/dirin"
-install -m 644 dirin/*.py "$PKG/usr/lib/dirin/dirin/"
-rm -f "$PKG/usr/lib/dirin/dirin/__pycache__"/*.pyc 2>/dev/null || true
-find "$PKG/usr/lib/dirin" -name '__pycache__' -type d -prune -exec rm -rf {} +
-
-install -d "$PKG/usr/lib/dirin/host" "$PKG/usr/lib/dirin/client"
-install -m 755 host/dirin-root.py host/dirin-guest-root.py "$PKG/usr/lib/dirin/host/"
-install -m 644 host/dirin-watch.py "$PKG/usr/lib/dirin/host/"
-install -m 644 client/* "$PKG/usr/lib/dirin/client/"
+# ---- app binaries ------------------------------------------------------
+install -m 755 "$BIN_DIR/dirin"        "$PKG/usr/lib/dirin/dirin"
+install -m 755 "$BIN_DIR/dirin-helper" "$PKG/usr/lib/dirin/dirin-helper"
+install -m 755 "$BIN_DIR/dirin-mcp"    "$PKG/usr/lib/dirin/dirin-mcp"
+ln -s /usr/lib/dirin/dirin-mcp "$PKG/usr/bin/dirin-mcp"
 
 # ---- launcher, desktop entry, icons ------------------------------------
 install -m 755 packaging/dirin "$PKG/usr/bin/dirin"
@@ -46,19 +53,18 @@ install -d "$PKG/usr/share/icons/hicolor/scalable/apps"
 install -m 644 packaging/icons/dirin.svg "$PKG/usr/share/icons/hicolor/scalable/apps/dirin.svg"
 
 # ---- systemd units (installed, enabled on first host setup) ------------
-sed 's#@DIRIN_DIR@#/usr/lib/dirin#g' packaging/dirin-watch.service \
-    > "$PKG/usr/lib/systemd/system/dirin-watch.service"
+install -m 644 packaging/dirin-watch.service "$PKG/usr/lib/systemd/system/dirin-watch.service"
 install -m 644 packaging/dirin-watch.timer "$PKG/usr/lib/systemd/system/dirin-watch.timer"
 
-# ---- polkit policy so the root helpers can run without a terminal ------
-cat > "$PKG/usr/share/polkit-1/actions/io.github.PersianBearStudio.Dirin.policy" <<'POLICY'
+# ---- polkit policy so the Rust helper can run without a terminal --------
+cat > "$PKG/usr/share/polkit-1/actions/studio.persianbear.dirin.policy" <<'POLICY'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE policyconfig PUBLIC
  "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
-  <vendor>Dirin</vendor>
-  <action id="io.github.PersianBearStudio.Dirin.host">
+  <vendor>PersianBearStudio</vendor>
+  <action id="studio.persianbear.dirin.host">
     <description>Configure the Dirin host tunnel</description>
     <description xml:lang="fa">راه‌اندازی تونل میزبان دیرین</description>
     <message>Dirin needs administrator rights to configure WireGuard, the firewall and the background watcher.</message>
@@ -68,22 +74,23 @@ cat > "$PKG/usr/share/polkit-1/actions/io.github.PersianBearStudio.Dirin.policy"
       <allow_inactive>auth_admin</allow_inactive>
       <allow_active>auth_admin</allow_active>
     </defaults>
-    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/dirin/host/dirin-root.py</annotate>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/dirin/dirin-helper</annotate>
   </action>
-  <action id="io.github.PersianBearStudio.Dirin.guest">
+  <action id="studio.persianbear.dirin.guest">
     <description>Bring the Dirin guest tunnel up or down</description>
     <description xml:lang="fa">اتصال تونل مهمان دیرین</description>
-    <message>Dirin needs administrator rights to start the guest tunnel.</message>
-    <message xml:lang="fa">دیرین برای روشن کردن تونل مهمان به دسترسی مدیر نیاز دارد.</message>
+    <message>Dirin needs administrator rights to start or stop the guest tunnel and its firewall rule.</message>
+    <message xml:lang="fa">دیرین برای روشن یا خاموش کردن تونل مهمان و قاعده‌ی فایروال آن به دسترسی مدیر نیاز دارد.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
       <allow_active>auth_admin</allow_active>
     </defaults>
-    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/dirin/host/dirin-guest-root.py</annotate>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/dirin/dirin-helper</annotate>
   </action>
 </policyconfig>
 POLICY
+chmod 644 "$PKG/usr/share/polkit-1/actions/studio.persianbear.dirin.policy"
 
 # ---- docs --------------------------------------------------------------
 install -m 644 README.md README.fa.md LICENSE SECURITY.md CHANGELOG.md "$PKG/usr/share/doc/$NAME/"
@@ -97,19 +104,18 @@ Version: $VERSION
 Section: net
 Priority: optional
 Architecture: $ARCH
-Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-4.0 (>= 4.10), gir1.2-adw-1 (>= 1.4), wireguard-tools, iproute2, pkexec | policykit-1
-Recommends: firewalld | ufw | nftables | iptables
+Depends: libwebkit2gtk-4.1-0, libgtk-3-0, libsoup-3.0-0, wireguard-tools, iproute2, pkexec | policykit-1
+Recommends: firewalld | ufw | nftables | iptables, xdg-utils, grim | imagemagick, pipewire-bin | pulseaudio-utils | alsa-utils, wl-clipboard | xclip
 Suggests: network-manager
-Maintainer: PersianBear Studio <persianbearstudio@users.noreply.github.com>
+Maintainer: PersianBearStudio <persianbearstudio@users.noreply.github.com>
 Installed-Size: $SIZE
 Homepage: https://github.com/PersianBearStudio/dirin
 Description: Dirin - your own home network from anywhere
- A self hosted WireGuard tunnel that lets someone outside your home reach
- your LAN services with no account and no cloud relay. The app runs as
- host (share your network) or guest (join with a config file or a short
- code), can configure the router port forward automatically when the
- router supports it, and explains in plain words what still blocks
- hosting when it cannot.
+ A self-hosted WireGuard tunnel and full messenger (text, files, voice
+ calls, screen sharing) with one modern Rust/Tauri UI on Linux and
+ Windows. It also ships an MCP server for AI agents (dirin-mcp) and can
+ configure the router port forward automatically when the router
+ supports UPnP or NAT-PMP.
 CONTROL
 
 mkdir -p "$PKG/DEBIAN"
@@ -121,8 +127,6 @@ if [ -d /usr/share/icons/hicolor ]; then
         gtk-update-icon-cache -q -t /usr/share/icons/hicolor) || true
 fi
 if [ -d /usr/share/applications ]; then
-    # Older builds shipped "dirin.desktop"; the entry is now named after the
-    # app id so the shell and Dash to Panel match it to the running window.
     rm -f /usr/share/applications/dirin.desktop
     (command -v update-desktop-database >/dev/null 2>&1 &&
         update-desktop-database -q /usr/share/applications) || true

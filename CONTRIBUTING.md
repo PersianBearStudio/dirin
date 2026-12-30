@@ -1,39 +1,61 @@
 # Contributing to Dirin
 
-Thanks for looking. Dirin is small on purpose, and the fastest way to help is to
-file a precise issue.
+Thanks for looking. Dirin is a small Rust workspace, and the fastest way to
+help is to file a precise issue or send a focused patch.
 
 ## Before you open an issue
 
-- Run `python3 -m pytest -q tests` and paste the summary line.
-- On Linux, include `firewall-cmd --state`, `systemctl status wg-quick@wg0`,
-  and your distribution name. **Never paste a private key**; replace anything
-  between `PrivateKey =` and the line end with `<hidden>`.
-- On Windows, include the output of
-  `powershell -File Dirin-Client.ps1 -Status`.
+- Run `xvfb-run -a cargo test --workspace --exclude dirin-app` (or
+  `cargo test --workspace --exclude dirin-app` on a machine with a display) and
+  paste the summary lines.
+- On Linux, include your distribution, `firewall-cmd --state` (if firewalld is
+  installed), `systemctl status wg-quick@dirin0` (replace the interface name
+  with your setting) and the Diagnostics page results. **Never paste a private
+  key**; replace anything between `PrivateKey =` and the line end with
+  `<hidden>`.
+- On Windows, mention the Windows version, whether WebView2 is installed and
+  the installer log. Remember the Windows build is beta.
 
 ## Changing code
 
-1. Keep the layering: `dirin/` never imports Tk except in `ui.py`, and nothing
-   in `dirin/` assumes it is root. Privileged work belongs in `dirin/hostops.py`
-   and is only reached through `host/dirin-root.py`.
-2. Any change to the share-code layout or the config format needs a version
-   bump in `dirin/sharecode.py` and an entry in `CHANGELOG.md`.
-3. Add a test under `tests/` for anything that can be tested without a network
-   or a running tunnel.
-4. Run `python3 -m compileall -q dirin host` and the tests before sending a
-   patch.
+1. Keep the layering:
+   - `crates/dirin-core` is the library: no Tauri, no UI, no root assumption.
+     Privileged operations are described in `hostops.rs` and executed by
+     `dirin-helper`.
+   - `crates/dirin-app` is the Tauri 2 shell and UI (`ui/`).
+   - `crates/dirin-helper` performs privileged work (WireGuard, firewall,
+     watcher).
+   - `crates/dirin-mcp` is a thin stdio wrapper around `dirin_core::mcp`.
+2. Keep Linux and Windows behaviour aligned: change both firewall branches or
+   the shared helper when a rule changes, and keep the Windows beta label until
+   Windows is verified.
+3. Any change to the share-code layout, config format or MCP tool schema needs
+   an entry in `CHANGELOG.md` and tests under `crates/dirin-core/tests/`.
+4. Run before sending a patch:
+
+   ```bash
+   cargo check --workspace
+   xvfb-run -a cargo test --workspace --exclude dirin-app
+   ```
+
+   Build the `.deb` with `bash packaging/build-deb.sh` if you touched
+   packaging, and keep generated `target/`, `dist/`, `build/` and
+   `crates/dirin-app/gen/` out of commits.
 
 ## Style
 
-- Standard library only. Dirin must install with nothing but Python 3.10+ and
-  WireGuard.
+- Rust 2021, `rustfmt` defaults; avoid new dependencies unless they are needed
+  on both platforms.
 - Comments explain *why*, not *what*.
-- UI strings are Persian; code and commit messages are English.
+- UI strings are Persian (the 2.0 UI is RTL Persian); code, commit messages and
+  docs are English, with `README.fa.md` mirroring the English README.
+- Never commit keys, `*.conf`, `secrets.ini`, `state.json`, logs or build
+  artifacts. D2 test fixtures contain deterministic test keys only.
 
 ## Persian users
 
-اگر فارسی زبانت است و Dirin را روی توزیع یا مودم خاصی امتحان کردی، خیلی
-خوب است اگر نتیجه را در یک issue بنویسی: نام توزیع، نسخه‌ی firewalld یا nftables،
-اینکه پورت‌فوروارد روی مودم دستی انجام شد یا نه، و متن خطای دقیق. همین‌ها
-نقشه‌ی راه را از حدس به واقعیت تبدیل می‌کنند.
+اگر فارسی زبانت هستی و دیرین را روی توزیع، مودم یا دستگاه ویندوزی خاصی
+آزمایش کردی، خیلی خوب است اگر نتیجه را در یک issue بنویسی: نام توزیع/نسخهٔ
+ویندوز، firewalld یا nftables یا فایروال ویندوز، اینکه پورت‌فوروارد دستی بود یا
+UPnP/NAT-PMP کار کرد، و متن خطای دقیق. همین‌ها نقشهٔ راه را از حدس به واقعیت
+تبدیل می‌کنند.

@@ -1,12 +1,11 @@
 # D2 round-trip fixtures
 
-Six D2 codes built by the real encoder in `dirin/sharecode.py`, with the
-exact wg-quick text each one must produce.
+Six D2 codes originally produced by the 1.x encoder, with the exact wg-quick
+text each one must produce. The fixtures live in `tests/d2/` so they travel with
+the code they test.
 
-Python round-trip: **6/6**
-
-Regenerate with `python3 tests/d2/gen_cases.py`. The fixtures live in
-`tests/d2/` so they travel with the code they test.
+Rust round-trip: **6/6** (`crates/dirin-core/tests/d2_test.rs`, case data in
+`cases.json`).
 
 | # | Sample | Covers | AllowedIPs |
 |---|--------|--------|------------|
@@ -17,31 +16,32 @@ Regenerate with `python3 tests/d2/gen_cases.py`. The fixtures live in
 | 5 | `case5-share-lan-and-route-all.txt` | Both flags on: AllowedIPs must collapse to 0.0.0.0/0, while both flags still decode as true. | `0.0.0.0/0` |
 | 6 | `case6-small-prefix.txt` | Edge case: /30 network and the lowest legal port, so the netmask and the host address (.1) are exercised on a tiny network. | `10.13.0.0/30` |
 
-## How to compare
+## How the Rust test compares
 
-For each case in `cases.json`:
+`crates/dirin-core/tests/d2_test.rs` loads `cases.json` and, for every case:
 
-1. `ConvertFrom-ProfileCode -Code $c.code`
-2. compare each field with `endpoint`, `port`, `address`, `mtu`,
-   `host_public`, `private`, `lan`, `share_lan`, `route_all`
-3. `New-ProfileConfText -Profile $p`, then replace CRLF with LF
-4. the result must equal `$c.conf` byte for byte
+1. decodes the code with `sharecode::decode_profile`;
+2. compares `endpoint`, `port`, `address`, `mtu`, `host_public`, `private`,
+   `lan`, `share_lan`, `route_all` and `allowed_ips`;
+3. rebuilds the config with `profile.conf_text()` and compares it with `conf`
+   byte for byte;
+4. re-encodes the profile and checks that it matches the fixture code.
 
-All six must pass, each with its own line in the report. A single
-mismatch means the installer must not be built.
+A second test checks that the D1 address-only codec still encodes and decodes
+an endpoint and port and is distinguished from D2 profiles.
 
 ## Running the checks
 
-Python side (also covered by pytest):
+```bash
+cargo test -p dirin-core --test d2_test
+```
 
-    python3 tests/d2/gen_cases.py
-    python3 -m pytest -q tests/d2
+or as part of the workspace suite:
 
-Windows client side (PowerShell 7 or Windows PowerShell):
+```bash
+xvfb-run -a cargo test --workspace --exclude dirin-app
+```
 
-    pwsh tests/d2/d2-roundtrip.ps1
-
-The PowerShell harness loads only the pure functions from
-`client/Dirin-Client.ps1` (it never runs the interactive main block),
-checks every field and the config text for all six cases, and confirms
-that a tampered code and a legacy `D1` code are refused.
+The fixtures were not regenerated for 2.0: they are the compatibility anchor
+between the 1.x codec and the Rust codec, and all six must keep passing before a
+release is built.

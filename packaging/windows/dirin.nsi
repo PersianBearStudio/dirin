@@ -1,7 +1,7 @@
 ; Dirin - offline Windows installer
 ; Output: dist/setup.exe  (single name, no second copy)
 ; Build:  bash packaging/build-windows-installer.sh
-;         (or: makensis /DVERSION=1.0.2 packaging/windows/dirin.nsi)
+;         (or: makensis /DVERSION=2.0.0 packaging/windows/dirin.nsi)
 
 Unicode true
 !include "MUI2.nsh"
@@ -10,9 +10,9 @@ Unicode true
 
 !define APPNAME   "Dirin"
 !ifndef VERSION
-!define VERSION   "1.0.2"
+!define VERSION   "2.0.0"
 !endif
-!define PUBLISHER "Dirin"
+!define PUBLISHER "PersianBearStudio"
 !define APPKEY    "Software\Dirin"
 
 Name "${APPNAME} ${VERSION}"
@@ -142,9 +142,10 @@ Section "Dirin" SecMain
   FileWrite $WgLog "dirin ${VERSION}$\r$\n"
 
   DetailPrint "کپی فایل‌های Dirin ..."
-  File "/oname=Dirin-Client.ps1" "..\..\client\Dirin-Client.ps1"
-  File "/oname=Dirin-Client.bat" "..\..\client\Dirin-Client.bat"
-  File "/oname=README-fa.txt"    "..\..\client\README-fa.txt"
+  File "/oname=dirin.exe"        "..\..\build\windows\dirin.exe"
+  File "/oname=dirin-helper.exe" "..\..\build\windows\dirin-helper.exe"
+  File "/oname=dirin-mcp.exe"    "..\..\build\windows\dirin-mcp.exe"
+  File "/oname=README-fa.txt"    "..\..\packaging\windows\README-fa.txt"
   File "/oname=dirin.ico"        "dirin.ico"
 
   Call InstallWireGuard
@@ -165,9 +166,9 @@ Section "Dirin" SecMain
   WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Dirin" "NoRepair" 1
 
   ; Shortcuts (ASCII names: readable on every Windows codepage)
-  CreateShortCut "$DESKTOP\Dirin.lnk" "$INSTDIR\Dirin-Client.bat" "" "$INSTDIR\dirin.ico" 0 SW_SHOWNORMAL "" "Dirin"
+  CreateShortCut "$DESKTOP\Dirin.lnk" "$INSTDIR\dirin.exe" "" "$INSTDIR\dirin.ico" 0 SW_SHOWNORMAL "" "Dirin"
   CreateDirectory "$SMPROGRAMS\Dirin"
-  CreateShortCut "$SMPROGRAMS\Dirin\Dirin.lnk" "$INSTDIR\Dirin-Client.bat" "" "$INSTDIR\dirin.ico" 0
+  CreateShortCut "$SMPROGRAMS\Dirin\Dirin.lnk" "$INSTDIR\dirin.exe" "" "$INSTDIR\dirin.ico" 0
   CreateShortCut "$SMPROGRAMS\Dirin\Dirin Guide (Farsi).lnk" "$INSTDIR\README-fa.txt"
   CreateShortCut "$SMPROGRAMS\Dirin\Uninstall Dirin.lnk" "$INSTDIR\Uninstall.exe"
 
@@ -184,6 +185,9 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Dirin\Uninstall Dirin.lnk"
   RMDir  "$SMPROGRAMS\Dirin"
 
+  Delete "$INSTDIR\dirin.exe"
+  Delete "$INSTDIR\dirin-helper.exe"
+  Delete "$INSTDIR\dirin-mcp.exe"
   Delete "$INSTDIR\Dirin-Client.ps1"
   Delete "$INSTDIR\Dirin-Client.bat"
   Delete "$INSTDIR\README-fa.txt"

@@ -1,0 +1,15 @@
+[workspace]
+members = ["crates/dirin-core", "crates/dirin-app", "crates/dirin-mcp", "crates/dirin-helper"]
+resolver = "2"
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+authors = ["PersianBearStudio"]
+repository = "https://github.com/PersianBearStudio/dirin"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true

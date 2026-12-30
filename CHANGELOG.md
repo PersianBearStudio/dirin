@@ -4,6 +4,109 @@ All notable changes to Dirin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-30
+
+The Rust/Tauri rewrite: one codebase and one UI for Linux and Windows, a full
+messenger over the tunnel, an MCP server, safer firewall rules and an About
+page. **The Windows build is beta and has not been run on a real Windows
+machine yet.**
+
+### Added
+
+- **Rust workspace**: `dirin-core` (library), `dirin-app` (Tauri 2 desktop
+  app), `dirin-helper` (privileged helper) and `dirin-mcp` (stdio MCP server).
+- **Modern Persian RTL UI** with Dashboard, Hosting, People, Join, Messenger,
+  Diagnostics, Settings and About pages, glass styling, light/dark themes,
+  toasts and modals. The same interface is used on Linux and Windows.
+- **About page** with version `2.0.0`, PersianBearStudio, repository and
+  organization GitHub links, the website
+  `https://pearsianbearstudio.persianbearstudio.workers.dev`, the
+  GPL-3.0-or-later explanation and MCP/LAN information.
+- **Full messenger over the tunnel**: group text chat, file transfer (32 KB
+  chunks, SHA-256 verification, saved to `Downloads/Dirin`), voice calls
+  (16 kHz mono s16le, 20 ms frames; PipeWire/PulseAudio/ALSA on Linux, cpal
+  WASAPI on Windows), screen sharing (grim/ImageMagick on Linux, PowerShell
+  `System.Drawing` on Windows) and host-relayed guest-to-guest messaging,
+  files, calls and screen shares. Links authenticate with HMAC-SHA256; the
+  listeners bind only to the tunnel address.
+- **MCP server (`dirin-mcp`)** with 36 tools: `dirin_*` for the real tunnel and
+  firewall/router, `messenger_*` for the real messenger, and `lan_*`
+  (`lan_join_room`, `lan_list_rooms`, `lan_peers`, `lan_send`, `lan_receive`,
+  `lan_send_file`, `lan_list_files`, `lan_read_file`) to simulate a LAN room
+  between two AI agents through a shared local room directory.
+- **Guest firewall access**: `dirin-helper guest-up/guest-down` opens only the
+  messenger TCP port on the guest tunnel interface (`dirin-guest` rule on
+  Linux, `Dirin guest messenger TCP <port>` on Windows).
+- **Router automation** using UPnP IGD then NAT-PMP, with a manual forwarding
+  guide when neither is available, plus gateway/local-IP detection.
+- **Linux packaging** for the Rust binaries (`build-deb.sh`), launcher, polkit
+  policy for `/usr/lib/dirin/dirin-helper`, systemd watcher running
+  `dirin-helper watch`, and desktop integration.
+- **Windows installer (beta)** updated to package the Rust `.exe` files,
+  WireGuard MSI check and NSIS build; `build-windows-installer.sh` detects
+  MINGW/MSYS/CYGWIN and runs `makensis` directly there.
+- **GitHub workflows**: Linux CI (tests, release build, `.deb` artifact) and
+  Windows beta installer workflow (manual dispatch and `v*` tags).
+- **Rust integration tests**: D2 fixtures, messenger (text, file, call
+  signaling, screen capture, guest-to-guest relay) and MCP tools including the
+  simulated LAN.
+
+### Changed
+
+- The main app and helper moved from Python/GTK and PowerShell to Rust; the
+  Python 1.x implementation and PowerShell client were removed after the port.
+- Host and guest flows are now the same screens on Linux and Windows, keeping
+  the Windows beta label.
+- Firewall rules were narrowed to what Dirin actually uses: only the WireGuard
+  UDP port, the messenger TCP port on the tunnel interface, and forwarding/NAT
+  only when LAN sharing or Route All is enabled. Stale `80/tcp` and `443/tcp`
+  rules in the firewalld `dirin` zone are removed.
+- D1 address-only codes are supported again for updating the host address of an
+  existing guest profile without changing keys; D2 remains the full-profile
+  code.
+- Public IP detection queries witnesses in parallel with short timeouts and a
+  20 s cache; default-route parsing skips `0.0.0.0` gateways and sorts by
+  metric.
+- Firewall manager detection is cached for 30 s to keep dashboard loads fast.
+- The systemd watcher now runs the Rust helper (`dirin-helper watch`) with the
+  real user's home and config directory.
+- `README.md`, `README.fa.md`, packaging docs and the Windows README were
+  rewritten for 2.0 and the unified Linux/Windows behaviour.
+
+### Fixed
+
+- Dashboard startup no longer blocks the UI thread; the initial load runs
+  public-IP checks in the background and renders in a few seconds.
+- Modal buttons work (removed event propagation that swallowed clicks), toasts
+  no longer block clicks, select controls render consistently, and file
+  bubbles wrap correctly.
+- Router port opening reports UPnP/NAT-PMP results clearly and falls back to a
+  manual guide instead of claiming success.
+- Guest and host firewall cleanup removes stale rules and closes the guest rule
+  when the tunnel stops.
+
+### Removed
+
+- Legacy Python/GTK app (`dirin/`), Python root helper (`host/`), PowerShell
+  client (`client/`), pytest suites and the PowerShell D2 harness. The six D2
+  fixtures in `tests/d2/` remain and are checked by the Rust test suite.
+
+### Verification
+
+- `cargo check --workspace` passes with no warnings.
+- `xvfb-run -a cargo test --workspace --exclude dirin-app` passes (D2 fixtures,
+  messenger integration including real screen capture, MCP and simulated LAN).
+- Two-process MCP loopback checks passed: text, contacts, file transfer with
+  SHA-256, call ringing → active → end, screen frames, and simulated LAN text
+  and files between two agents.
+- UI end-to-end under Xvfb: all pages rendered; messenger start; incoming
+  text and file; typed reply delivered to an MCP guest; incoming call accepted
+  and ended; screen share accepted, viewed and stopped.
+- **Not verified**: Windows build/runtime/firewall/audio/screen paths (no
+  MinGW/WebView2 here), real audio hardware sound quality, live privileged
+  tunnel/firewall application (no root/pkexec credentials), the UI file-picker
+  send path, and the GitHub workflows.
+
 ## [1.0.2] - 2026-12-27
 
 Two crashes out of the way: the People page builds again and the status panel

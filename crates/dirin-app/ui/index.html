@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="fa" dir="rtl" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dirin</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <img src="logo.svg" alt="Dirin" class="brand-logo" />
+          <div>
+            <div class="brand-name">دیرین</div>
+            <div class="brand-sub">Dirin · شبکه‌ی خودت</div>
+          </div>
+        </div>
+        <nav class="nav">
+          <button class="nav-item active" data-page="dashboard"><span class="nav-ico">◈</span> داشبورد</button>
+          <button class="nav-item" data-page="host"><span class="nav-ico">◎</span> میزبانی</button>
+          <button class="nav-item" data-page="people"><span class="nav-ico">☺</span> افراد</button>
+          <button class="nav-item" data-page="join"><span class="nav-ico">⇄</span> اتصال</button>
+          <button class="nav-item" data-page="messenger"><span class="nav-ico">✉</span> پیام‌رسان <span id="nav-unread" class="unread hidden">۰</span></button>
+          <button class="nav-item" data-page="diagnostics"><span class="nav-ico">⚙</span> عیب‌یابی</button>
+          <button class="nav-item" data-page="settings"><span class="nav-ico">⚡</span> تنظیمات</button>
+          <button class="nav-item" data-page="about"><span class="nav-ico">♥</span> درباره</button>
+        </nav>
+        <div class="side-status">
+          <div class="status-row"><span id="side-tunnel-dot" class="dot"></span><span id="side-tunnel-text">تونل قطع است</span></div>
+          <div class="status-row"><span id="side-msg-dot" class="dot"></span><span id="side-msg-text">پیام‌رسان خاموش</span></div>
+          <div class="side-foot">
+            <span>نسخه <span id="side-version">۲.۰.۰</span></span>
+            <span class="chip beta">ویندوز بتا</span>
+          </div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div>
+            <h1 id="page-title">داشبورد</h1>
+            <p id="page-subtitle" class="muted">وضعیت شبکه و دستگاه‌هایت در یک نگاه</p>
+          </div>
+          <div class="top-actions">
+            <button class="btn ghost" id="theme-btn" title="تغییر تم">◐ تم</button>
+            <button class="btn ghost" id="refresh-btn">↻ به‌روزرسانی</button>
+          </div>
+        </header>
+
+        <section id="page-dashboard" class="page active">
+          <div id="dash-hero"></div>
+          <div id="dash-stats" class="stats-grid"></div>
+          <div class="grid-2">
+            <div class="card" id="dash-actions"></div>
+            <div class="card" id="dash-diag"></div>
+          </div>
+          <div class="card" id="dash-peers"></div>
+        </section>
+
+        <section id="page-host" class="page">
+          <div class="grid-2">
+            <div class="card" id="host-control"></div>
+            <div class="card" id="host-info"></div>
+          </div>
+          <div class="card" id="host-code"></div>
+          <div class="grid-2">
+            <div class="card" id="host-router"></div>
+            <div class="card" id="host-firewall"></div>
+          </div>
+        </section>
+
+        <section id="page-people" class="page">
+          <div class="card" id="people-add"></div>
+          <div id="people-list"></div>
+          <div class="card" id="people-code"></div>
+        </section>
+
+        <section id="page-join" class="page">
+          <div class="grid-2">
+            <div class="card" id="join-form"></div>
+            <div class="card" id="join-status"></div>
+          </div>
+          <div class="card" id="join-address"></div>
+        </section>
+
+        <section id="page-messenger" class="page">
+          <div class="messenger-layout card">
+            <aside class="contacts-pane">
+              <div class="pane-head">
+                <div>
+                  <div class="pane-title">پیام‌رسان</div>
+                  <div id="msg-role-line" class="muted small">آماده</div>
+                </div>
+                <button class="btn small" id="msg-start-btn" data-action="msg-start">شروع</button>
+              </div>
+              <div id="msg-self" class="self-card"></div>
+              <div id="contacts-list" class="contacts-list"></div>
+              <div class="pane-foot">
+                <button class="btn ghost small" id="msg-stop-btn" data-action="msg-stop">توقف پیام‌رسان</button>
+                <button class="btn ghost small" id="msg-received-btn" data-action="open-received">پوشه دریافتی‌ها</button>
+              </div>
+            </aside>
+            <section class="chat-pane">
+              <div class="chat-head">
+                <div>
+                  <div id="chat-title" class="chat-title">گفتگوی گروهی</div>
+                  <div id="chat-sub" class="muted small">پیام‌ها برای همه دستگاه‌های متصل ارسال می‌شوند</div>
+                </div>
+                <div class="chat-actions">
+                  <select id="target-select" class="select small" title="دستگاه هدف تماس، اشتراک صفحه یا فایل"></select>
+                  <button class="btn small" id="call-btn" data-action="call-start">☎ تماس صوتی</button>
+                  <button class="btn small" id="screen-btn" data-action="screen-start">▣ اشتراک صفحه</button>
+                </div>
+              </div>
+              <div id="call-bar" class="call-bar hidden"></div>
+              <div id="screen-bar" class="screen-bar hidden"></div>
+              <div id="screen-viewer" class="screen-viewer hidden">
+                <div class="screen-viewer-head">
+                  <span id="screen-viewer-title">اشتراک صفحه</span>
+                  <button class="btn small danger" data-action="screen-stop-active">پایان</button>
+                </div>
+                <div class="screen-frame-wrap"><img id="screen-img" alt="Screen share" /></div>
+              </div>
+              <div id="messages" class="messages"></div>
+              <div id="file-progress" class="file-progress hidden"></div>
+              <form id="chat-form" class="composer">
+                <button type="button" class="btn ghost icon-btn" id="attach-btn" title="ارسال فایل">📎</button>
+                <input type="file" id="file-input" hidden />
+                <textarea id="chat-input" rows="1" placeholder="پیامت را بنویس…"></textarea>
+                <button type="submit" class="btn primary" id="send-btn">ارسال</button>
+              </form>
+            </section>
+          </div>
+        </section>
+
+        <section id="page-diagnostics" class="page">
+          <div class="card" id="diag-head"></div>
+          <div class="grid-2">
+            <div class="card" id="diag-checks"></div>
+            <div class="card" id="diag-firewall"></div>
+          </div>
+          <div class="card" id="diag-router"></div>
+        </section>
+
+        <section id="page-settings" class="page">
+          <form id="settings-form" class="settings-form" autocomplete="off"></form>
+        </section>
+
+        <section id="page-about" class="page">
+          <div id="about-content"></div>
+        </section>
+      </main>
+    </div>
+    <div id="toasts"></div>
+    <div id="modal-root"></div>
+<script src="i18n.js"></script>
+<script src="app.js"></script>
+  </body>
+</html>

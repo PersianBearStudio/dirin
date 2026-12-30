@@ -1,528 +1,378 @@
 # Dirin — your own network, from anywhere
 
-**English** · [فارسی](README.fa.md)
+Dirin is a self-hosted WireGuard network and full messenger. One machine hosts
+the tunnel, friends and devices join with a single code, and everyone can talk,
+send files, make voice calls and share screens over the private tunnel. The
+whole app was rewritten in Rust with a modern Tauri 2 UI that is the same on
+Linux and Windows.
 
-Dirin is a small self-hosted app that lets the people you trust reach services
-running on your home machine — a website you are developing, a Minecraft
-server, an admin page — over a private WireGuard tunnel.
+> **Windows build is beta.** The Rust code, firewall helper and installer are
+> shared with Linux, and CI builds the Windows installer, but this release has
+> not been run on a real Windows machine yet. Treat Windows as a beta preview
+> and report anything that misbehaves.
 
-- **No cloud, no accounts, no relay.** There is no Dirin server anywhere. The
-  tunnel goes straight from your machine to theirs.
-- **No open ports on your apps.** Only one UDP port is exposed, and that is the
-  WireGuard port.
-- **Several people at once**, each with their own config and their own address.
-  Adding or removing one never touches anybody else's file.
-- **One short code** (`D1-XXXX-XXXX-XXXX-XXXX`) carries the endpoint, so nobody
-  has to read out an IP and a port over the phone.
-- **One switch for hosting.** Off means the tunnel is down and even a valid
-  config cannot get in.
-- **A small chat that only lives on the tunnel.** Nothing is stored on disk and
-  nothing leaves the private network.
-- **Both roles on both systems.** A Linux desktop and a Windows PC can each
-  host or join; nobody is "the guest side".
-- **Bilingual GUI (GTK 4 + libadwaita)** with four pages: Host, People, Guest
-  and Chat. English is the default and Persian is a click away.
+- **Maker:** PersianBearStudio
+- **Repository:** <https://github.com/PersianBearStudio/dirin>
+- **Organization:** <https://github.com/PersianBearStudio>
+- **Website:** <https://pearsianbearstudio.persianbearstudio.workers.dev>
+- **License:** GPL-3.0-or-later (free software, no warranty)
 
-> Dirin is a personal project by PersianBear Studio. It is not a VPN service and
-> it does not hide your traffic from your ISP; it just closes the gap between
-> two networks you both own.
+## What is in 2.0
 
----
-
-## Table of contents
-
-1. [How it works](#how-it-works)
-2. [Requirements](#requirements)
-3. [Host setup (Linux)](#host-setup-linux)
-4. [Client setup (Windows)](#client-setup-windows)
-5. [Reaching a localhost service](#reaching-a-localhost-service)
-6. [Firewall and port forwarding](#firewall-and-port-forwarding)
-7. [CGNAT and other dead ends](#cgnat-and-other-dead-ends)
-8. [VPNs and other tunnels](#vpns-and-other-tunnels-on-the-same-machine)
-9. [Settings reference](#settings-reference)
-10. [FAQ](#faq)
-11. [Project layout](#project-layout)
-12. [Roadmap](#roadmap)
-13. [License](#license)
-
----
+- **Rust core (`dirin-core`)** for keys, share codes, WireGuard configs, state,
+  settings, network detection, router/UPnP, firewall helpers, diagnostics and
+  the messenger protocol.
+- **One modern UI (`dirin-app`)** built with Tauri 2: RTL Persian interface with
+  Dashboard, Hosting, People, Join, Messenger, Diagnostics, Settings and About
+  pages. The same window runs on Linux and Windows (Windows is beta).
+- **Full messenger over the tunnel**:
+  - group text chat for every connected device;
+  - file transfer in both directions (saved to `Downloads/Dirin`);
+  - voice calls (16 kHz mono PCM, PipeWire/PulseAudio/ALSA on Linux, WASAPI via
+    cpal on Windows);
+  - screen sharing (grim/ImageMagick on Linux, PowerShell `System.Drawing` on
+    Windows);
+  - host-relayed guest-to-guest messaging, files, calls and screen shares;
+  - HMAC-authenticated links; listeners bind only to the tunnel address.
+- **Privileged helper (`dirin-helper`)** shared by the app and the systemd
+  watcher. It configures WireGuard, forwarding, the minimal firewall rules,
+  guest firewall access and the public-IP watcher.
+- **MCP server (`dirin-mcp`)** over stdio with `dirin_*` tools for the real
+  tunnel, `messenger_*` tools for the real messenger, and `lan_*` tools that
+  simulate a LAN room so two AI agents can exchange messages and files even
+  outside the same network.
+- **About page** with version, PersianBearStudio, GitHub links, the website and
+  the GPL-3.0-or-later explanation.
+- **Router and firewall fixes**: automatic port opening uses UPnP IGD or
+  NAT-PMP, falls back to a clear manual guide, only opens the rules Dirin needs
+  (no 80/443), removes stale web ports, and adds the messenger TCP rule on the
+  tunnel interface for both host and guest.
 
 ## How it works
 
+```mermaid
+flowchart LR
+  subgraph Home["Host machine (Linux or Windows)"]
+    App[Dirin UI + dirin-helper]
+    WG[(WireGuard dirin0)]
+    M[TCP messenger :51821 on tunnel IP]
+    App --- WG --- M
+  end
+  G1[Guest 1] <-->|WireGuard UDP + messenger TCP| WG
+  G2[Guest 2] <-->|WireGuard UDP + messenger TCP| WG
+  G1 <-->|relayed text/files/calls/screen| M <--> G2
+  MCP[dirin-mcp] --- App
 ```
-your home LAN                                    your friend
-+-------------------+       WireGuard (UDP)     +---------------+
-|  10.8.0.1  host   |<------------------------->| 10.8.0.2 peer |
-|  192.168.1.0/24   |  10.8.0.0/24 tunnel        | Windows + wg  |
-+-------------------+                            +---------------+
-```
 
-1. Dirin generates two WireGuard key pairs: one for your machine (the host),
-   one for your friend (the peer). The peer's private key is only inside the
-   bundle you hand over.
-2. It writes `/etc/wireguard/<interface>.conf` through a small root helper
-   (`host/dirin-root.py`, invoked with `pkexec` or `sudo`) and starts
-   `wg-quick@<interface>`.
-3. It opens UDP `<port>` in whichever firewall is running (firewalld, ufw,
-   nftables or iptables), creates a dedicated `dirin` zone under firewalld,
-   enables IPv4 forwarding and, when `share_lan` is on, adds masquerading plus
-   a rich rule so a guest can reach your whole home LAN.
-4. It asks several independent echo services (and two DNS resolvers) what your
-   public IPv4 is, takes the majority answer, and packs `ip:port` into a
-   `D1-XXXX-XXXX-XXXX-XXXX` share code.
-5. It builds `~/Dirin/Dirin-Client.zip`: a WireGuard config plus the Windows
-   scripts and the share code. Send that file to your friend once.
-6. A systemd timer (`dirin-watch.timer`, oneshot service) re-checks the public
-   IP on the configured interval. If it moved, it updates the stored endpoint
-   and rebuilds the bundle. Your friend only needs a new code/config if their
-   `Endpoint` line has to change.
-
-### The share code
-
-`D1-9K2M-4QX7-RT3B-VN8W` — 16 characters of Crockford base32 in four groups.
-It encodes the IPv4 address, the UDP port and a 4-byte HMAC keyed with the
-host's WireGuard **public** key. A single wrong character is rejected instead of
-silently pointing the tunnel at the wrong place. Persian and Arabic-Indic
-digits, spaces and dashes are accepted when pasting.
-
-The code only describes where to connect. WireGuard's own handshake is what
-actually proves the other side is the right machine, so a forged code is
-useless.
-
----
+- The **host** owns the WireGuard keys and config, assigns each person an
+  address in the tunnel subnet, and runs the messenger listener on its tunnel
+  IP. The host relays frames between guests so every enabled device can reach
+  every other device.
+- A **guest** joins with a D2 profile code (or a `dirin.conf`), which carries
+  the endpoint, both keys, the tunnel address, MTU and routes. The guest
+  listener also binds only to its tunnel address.
+- **D1 codes** carry only the endpoint and port; they need the host public key
+  (or a config file) and are mainly used to update the address of an existing
+  guest profile without changing keys.
+- **D2 codes** are complete profiles for one person. They contain that
+  person's private key, so send them only to that person.
 
 ## Requirements
 
-### Host (the machine with the services)
+### Linux
 
-| Item | Notes |
-| --- | --- |
-| Linux | Developed and tested on a modern systemd distro (Debian/Ubuntu family, Fedora). |
-| Python | 3.10 or newer with PyGObject. |
-| GTK 4 + libadwaita | `gir1.2-gtk-4.0` and `gir1.2-adw-1` (installed automatically by the `.deb`). |
-| WireGuard | `wireguard` / `wireguard-tools`; the app installs it via `apt-get` if it is missing and you allow the root step. |
-| firewalld, ufw, nftables or iptables | Detected in that order; whichever is actually running is used. |
-| polkit or sudo | `pkexec` with a running polkit agent, or `sudo`. |
-| Desktop session | Not strictly required for the watcher; required for the GUI. |
+- A desktop with WebKitGTK 4.1, GTK 3 and libsoup 3 (for the Tauri window).
+- `wireguard-tools` and `iproute2`.
+- `pkexec` (polkit) or `sudo` for the privileged helper.
+- A firewall manager is optional; Dirin knows firewalld, ufw, nftables and
+  iptables.
+- Optional for messenger media: `pipewire-bin` / `pulseaudio-utils` /
+  `alsa-utils` for voice, and `grim` (Wayland) or ImageMagick `import` (X11)
+  for screen sharing. `wl-clipboard` or `xclip` enables copy buttons.
+- `xdg-utils` opens links and folders.
 
-### Client (the friend)
+The `.deb` declares these dependencies and recommends.
 
-| Item | Notes |
-| --- | --- |
-| Windows 10/11 | PowerShell and the official WireGuard client (`wg.exe`) or `wireguard-windows`, or `wireguard-tools` from `winget`/the MSI. |
-| Admin once | Installing the tunnel service needs an elevated prompt. |
+### Windows (beta)
 
-Nothing else is installed. No Dirin client is required: the bundle is a normal
-`.conf` file plus scripts around `wg`.
+- 64-bit Windows 10/11 with the WebView2 runtime (normally already present).
+- WireGuard for Windows; the installer bundles the pinned 1.1.1 MSI and leaves
+  an existing install untouched.
+- Administrator approval (UAC) for WireGuard, firewall rules and the guest
+  tunnel.
+- For voice calls the Windows build uses WASAPI through `cpal`.
 
----
-
-## Host setup (Linux)
-
-### From the package (recommended)
+## Build and run
 
 ```bash
-sudo apt install ./dirin_1.0.1_amd64.deb    # pulls GTK4, libadwaita, WireGuard
-dirin                                       # or start "Dirin" from the menu
+# from the repository root
+cargo build --release --locked -p dirin-app -p dirin-helper -p dirin-mcp
+./target/release/dirin                 # GUI
+./target/release/dirin-mcp             # MCP stdio server
+./target/release/dirin-helper          # privileged helper (called by the app)
 ```
 
-The package installs the window, both root helpers, the desktop entry, the
-icons and the `dirin-watch` systemd units. The background watcher is installed
-but only enabled when you press apply in the window.
-
-### From the source tree
+On a development machine with a display:
 
 ```bash
-git clone https://github.com/PersianBearStudio/dirin
-cd dirin
+cargo run --release -p dirin-app
+```
 
-# the window needs PyGObject, GTK 4 and libadwaita
-sudo apt-get install -y python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 wireguard-tools
+Headless checks (used in this repository):
 
-# start the window
-python3 -m dirin
+```bash
+xvfb-run -a cargo test --workspace --exclude dirin-app
+```
 
-# or build an installable .deb
+### Linux package
+
+```bash
 bash packaging/build-deb.sh
 ```
 
-In the window:
+This builds the Rust binaries, installs them under `/usr/lib/dirin/`, adds the
+`dirin` launcher and `dirin-mcp` symlink in `/usr/bin/`, installs the desktop
+entry, icons, polkit policy, systemd watcher units and documentation, and writes
+`dist/dirin_<version>_amd64.deb`.
 
-1. Let it check the connection. It asks several witnesses for your public IPv4.
-2. Press apply. You will be asked for privilege escalation (`pkexec` dialog or
-   sudo password). That one step writes the config, opens the firewall port,
-   turns on forwarding, enables `wg-quick@<interface>` and installs the watcher.
-3. Wait for the share code and `~/Dirin/Dirin-Client.zip`.
-4. Send the zip to your friend (Telegram, email, a USB stick — anything). It
-   contains private keys, so treat it like a password and do not post it in a
-   group chat.
+### Windows installer (beta)
 
-Headless / no window:
+On a Windows machine (or in the `Windows beta installer` GitHub workflow):
 
 ```bash
-python3 host/dirin-watch.py          # one check now
-python3 host/dirin-watch.py --loop   # keep checking (foreground)
-systemctl status dirin-watch.timer   # installed by the apply step
+cargo build --release --locked -p dirin-app -p dirin-helper -p dirin-mcp
+bash packaging/build-windows-installer.sh
 ```
 
-The root helper can be called directly for diagnostics:
+The script copies the three `.exe` files, verifies the bundled WireGuard MSI,
+runs NSIS and writes `dist/setup.exe`. On Linux you can compile the NSIS
+installer with Wine if the Windows binaries were produced elsewhere (for
+example by the workflow) and placed in `build/windows/`. See
+[packaging/windows/README.md](packaging/windows/README.md).
 
-```bash
-python3 host/dirin-root.py probe <plan.json>   # read-only status
-python3 host/dirin-root.py fix   <plan.json>   # write config, firewall, service
+## Using Dirin
+
+### Host (Linux or Windows — same steps)
+
+1. Open **People**, enter a name and press **Add**. Repeat for every device or
+   person.
+2. Press **D2 code** next to a person and send that code to them privately.
+3. Open **Hosting** and press **Start hosting** (or **Re-apply / repair
+   firewall**). Approve the administrator prompt.
+4. If the router supports UPnP IGD or NAT-PMP, press **Open port on router**.
+   Otherwise use **Manual guide** to forward the UDP tunnel port to this
+   computer.
+5. Optionally press **Client bundle** to create `~/Dirin/Dirin-Client/` with the
+   host config, one config per person and their D2 codes.
+
+### Guest (Linux or Windows — same steps)
+
+1. Open **Join** and paste a D2 code, or load a `dirin.conf` file, then press
+   **Connect**. Approve the administrator prompt.
+2. The tunnel comes up and the messenger starts automatically.
+3. To reconnect later, press **Reconnect with saved settings**.
+4. If the host's public IP changes, enter a new D1/D2 code or `IP:port` under
+   **Change host address**; keys are kept and the config is updated.
+
+### Messenger
+
+- **Text** is group chat to every connected device. The host relays messages
+  between guests.
+- **Files**: press the paperclip and choose a file (up to 150 MB in the UI).
+  Received files are verified with SHA-256 and saved to `Downloads/Dirin`
+  (duplicate names get ` (1)`, ` (2)`, …). The **Received folder** button opens
+  it.
+- **Voice calls**: select a device in the contacts pane (or the target
+  selector), then press **Voice call**. The other side accepts or declines.
+  Audio is 16 kHz mono signed 16-bit PCM, 20 ms frames over the tunnel. Incoming
+  calls show a modal with Answer/Decline.
+- **Screen sharing**: select a device and press **Share screen**. The other side
+  accepts and sees live JPEG frames (about 2.5 fps). Both sides can end the
+  share.
+- The target selector at the top of the chat chooses the call/screen target and
+  the file recipient; text stays group-wide.
+- If no audio device is available, the call ends with a clear error instead of
+  hanging.
+
+### Firewall and router rules
+
+Dirin only touches the rules it needs:
+
+| System | What is opened |
+| --- | --- |
+| firewalld | `udp/<tunnel port>` in zone `public`; zone `dirin` on the tunnel interface with `tcp/<messenger port>`; forwarding/masquerade only when LAN sharing or Route All is on; stale `80/tcp` and `443/tcp` rules in zone `dirin` are removed; stopping deletes zone `dirin` and the UDP port. |
+| ufw | `allow <port>/udp`; `allow in on <tunnel iface> to any port <messenger port> proto tcp`; route allow only for LAN sharing/Route All. |
+| nftables | Table `inet dirin`: UDP tunnel port in input, TCP messenger port only on the tunnel interface (`iifname`), forward chain only for LAN sharing/Route All. |
+| iptables | INPUT accept for UDP tunnel port and TCP messenger port on the tunnel interface; FORWARD accepts only for LAN sharing/Route All. |
+| Windows Firewall | `Dirin tunnel UDP <port>`; `Dirin messenger TCP <port>` limited to the tunnel subnet; forward rule only for LAN sharing/Route All. |
+| Guest tunnel | A `dirin-guest` firewall rule allowing only the messenger TCP port on the guest tunnel interface (Windows: `Dirin guest messenger TCP <port>` limited to the tunnel subnet). |
+
+**Router:** automatic opening uses UPnP IGD first, then NAT-PMP. If neither
+works, Dirin identifies the router as far as it can and shows manual forwarding
+steps. The router address/username/password fields in Settings are stored
+locally (password in `secrets.ini`, mode 0600) but brand-specific router login
+APIs are not implemented; manual forwarding remains the fallback for routers
+without UPnP/NAT-PMP. CGNAT or a double NAT cannot be solved by port forwarding;
+the Diagnostics page flags it.
+
+### Diagnostics
+
+The Diagnostics page checks keys, tunnel state, public IP agreement, CGNAT,
+router port status and firewall state. **Check firewall (admin)** runs the
+privileged probe and shows IP forwarding, firewall manager, service state,
+config match and the exact rules Dirin would add. **Open port on router** tries
+UPnP/NAT-PMP and records the result. **Re-apply / repair firewall** on the
+Hosting page re-runs the full apply step.
+
+### Settings
+
+| Setting | Meaning |
+| --- | --- |
+| Interface | WireGuard interface name (default `dirin0`). |
+| UDP port | Tunnel port (default `51820`). |
+| Subnet / host address | Tunnel network (default `10.8.0.0/24`) and host IP (`.1`). |
+| MTU / keepalive | WireGuard MTU (default 1380) and persistent keepalive (default 25 s). |
+| Share LAN / Route All / DNS | What guests can reach and whether all traffic goes through the tunnel. |
+| Peer name | Display name in the messenger. |
+| Messenger enabled / port / notifications | Messenger switch, TCP port (default `51821`, must match on both sides) and desktop toasts. |
+| Router management | Enables automatic UPnP/NAT-PMP attempts; stores router address, username and password. |
+| Theme / language / interval | UI theme, language preference and watcher interval. |
+
+Changing settings stops the messenger; it restarts automatically after saving
+if the tunnel is still active.
+
+## MCP server and simulated LAN
+
+`dirin-mcp` speaks newline-delimited JSON-RPC (MCP 2024-11-05) on stdio. It
+exposes 36 tools:
+
+- `dirin_*`: about, status, host start/stop, peer add/remove/list/code, guest
+  join/leave/status, diagnose, firewall status, router open port/guide.
+- `messenger_*`: start/stop/status, send text, send file, inbox, call
+  start/accept/decline/end, screen start/accept/stop.
+- `lan_*`: `lan_join_room`, `lan_list_rooms`, `lan_peers`, `lan_send`,
+  `lan_receive` (with optional `wait_seconds`), `lan_send_file`,
+  `lan_list_files`, `lan_read_file`.
+
+Example MCP client configuration (stdio):
+
+```json
+{
+  "mcpServers": {
+    "dirin": {
+      "command": "/usr/bin/dirin-mcp",
+      "env": { "DIRIN_MCP_NAME": "alpha" }
+    }
+  }
+}
 ```
 
-Both actions take a JSON plan file (created by the app with mode 0600), never
-keys on the command line.
+Two AI agents on the same machine can talk without a tunnel:
 
-### What the apply step changes on your system
-
-- `/etc/wireguard/<interface>.conf` — written with mode 0600; local edits are
-  overwritten on the next run.
-- `/etc/sysctl.d/99-dirin.conf` — `net.ipv4.ip_forward = 1`, only if it was off.
-- Firewall: whichever manager is actually running (firewalld, ufw, nftables or
-  iptables), and only that one is touched. Under firewalld a `dirin` zone is
-  bound to the tunnel interface, UDP `<port>` is opened in `public`, and
-  masquerading is added when `share_lan` or `route_all` needs it. Under ufw,
-  nftables and iptables only the WireGuard port and the tunnel interface are
-  opened.
-- `wg-quick@<interface>` enabled and (re)started.
-- `/etc/systemd/system/dirin-watch.service` and `dirin-watch.timer`, built from
-  the templates in `packaging/` (`@DIRIN_DIR@` and `@DIRIN_USER@` replaced).
-
-To undo everything, stop and disable `wg-quick@<interface>`, the watcher units,
-then remove the config, the sysctl drop-in and the firewalld zone/port rules.
-
----
-
-## Client setup (Windows)
-
-Windows is not the guest-only side. The same bundle works both ways: one
-person's zip contains their config and the script, and the script can host as
-well as join.
-
-The bundle `~/Dirin/Dirin-<name>.zip` unpacks to:
-
-```
-Dirin-Client/
-  dirin.conf        WireGuard config for that one person (private key inside)
-  share-code.txt    D1-XXXX-... for reference
-  Dirin-Client.ps1  the Windows helper
-  Dirin-Client.bat  double-click wrapper
-  README-fa.txt     short Persian instructions
+```text
+Agent A (DIRIN_MCP_NAME=alpha): lan_join_room {room:"ai-room"} -> lan_send {room:"ai-room", text:"hello"}
+Agent B (DIRIN_MCP_NAME=beta):  lan_join_room {room:"ai-room"} -> lan_receive {room:"ai-room", wait_seconds:5}
 ```
 
-**Joining someone else's network.** Run `Dirin-Client.bat` and paste the share
-code or the IPv4 address. Or from PowerShell:
+The simulated LAN bus is a local room directory under the Dirin config
+directory (`~/.config/dirin/mcp_lan`, override with `DIRIN_MCP_LAN_DIR`). It
+contains JSONL message logs, presence files and shared files, so separate MCP
+processes can exchange text and files without a daemon. `lan_receive` returns
+messages after the saved cursor, skips the caller's own messages unless
+`include_own` is set, and supports direct `to` recipients. For two machines,
+run `dirin-mcp` on each side and use `messenger_*` over the real Dirin tunnel.
 
-```powershell
-.\Dirin-Client.ps1 -Connect D1-9K2M-4QX7-RT3B-VN8W
-.\Dirin-Client.ps1 -Status
-.\Dirin-Client.ps1 -Disconnect
-```
+## Files, privacy and security
 
-The script installs WireGuard with `winget` if it is missing, imports the
-config as the `dirin` tunnel and activates it. Nobody has to open the WireGuard
-window.
-
-**Hosting from Windows.** Give the script a name for each person you invite:
-
-```powershell
-.\Dirin-Client.ps1 -Host -Add "Sara"
-.\Dirin-Client.ps1 -List
-.\Dirin-Client.ps1 -Stop
-```
-
-`-Host -Add` creates the tunnel, adds that person and prints their share code
-plus the path of the zip to send them. `-List` shows who may connect and when
-each one last shook hands. `-Stop` tears the tunnel down, so a config handed
-out earlier stops working immediately. `-Remove "Sara"` deletes one person
-without touching the rest.
-
-Host config, keys and state live in `C:\ProgramData\Dirin\`, readable by
-administrators only. Keep `host.conf` and `state.json` off any shared folder.
-
-Manual path, always available:
-
-1. Install WireGuard for Windows.
-2. Open WireGuard, choose **Import tunnel(s) from file**, pick `dirin.conf`.
-3. Activate the tunnel.
-4. In `dirin.conf`, `Endpoint` must be `public-ip:51820`. If the host's public
-   IP changed, either import the new bundle or edit that one line and
-   reactivate.
-
-Check it works:
-
-```powershell
-ping 10.8.0.1
-```
-
-The share code alone is not a replacement for the `.conf` file; the host has to
-send the zip.
-
----
-
-## Reaching a localhost service
-
-**A service bound to `127.0.0.1` cannot be reached through the tunnel.** The
-tunnel delivers packets to the host's network stack, but `127.0.0.1` is only
-reachable from the host itself.
-
-Bind the service to all interfaces, or at least to the tunnel address:
-
-```
-0.0.0.0:8000          # all interfaces
-10.8.0.1:8000         # only the tunnel (preferred if supported)
-```
-
-Examples:
-
-```bash
-python3 -m http.server 8000 --bind 0.0.0.0
-uvicorn app:app --host 0.0.0.0 --port 8000
-# Minecraft: set server-ip= in server.properties, or leave it empty
-```
-
-Your friend then opens `http://10.8.0.1:8000/`, and if `share_lan` is on,
-`http://192.168.1.<your-lan-ip>:8000/` for any machine on the LAN.
-
-The firewall is whichever manager is actually running — firewalld, ufw,
-nftables or iptables, in that order of preference. In firewalld the `dirin`
-zone opens TCP 80 and 443 automatically. Under the other managers Dirin only
-opens the WireGuard port and allows the tunnel interface; other ports are not
-opened for you. Tunnel traffic to `10.8.0.1` is normally already allowed, but
-if you run extra filtering, allow that port yourself.
-
----
-
-## Firewall and port forwarding
-
-Inbound WireGuard needs **UDP `<port>`** (default `51820`) to arrive at the
-host from the internet.
-
-1. **Host firewall** — handled by Dirin's apply step. It detects the running
-   manager and only touches that one. Check with the command for yours:
-
-   ```bash
-   firewall-cmd --zone=public --list-ports   # firewalld
-   firewall-cmd --zone=dirin --list-all
-   ufw status verbose                        # ufw
-   nft list table inet dirin                 # nftables
-   iptables -S INPUT | grep <port>           # iptables
-   ```
-
-2. **Router port forward** — not automatic. In the router's admin page, forward
-   UDP `<port>` to the host's LAN IP. Give the host a static IP (DHCP
-   reservation) so the rule keeps working after reboots.
-
-3. **Two routers / ISP router + your own** — forward on both, or put your
-   router in the ISP router's DMZ.
-
-Dirin detects *some* problems but it cannot configure routers; the settings
-section for router automation exists, but see [Roadmap](#roadmap) — it is not
-implemented yet.
-
----
-
-## CGNAT and other dead ends
-
-If your ISP puts you behind CGNAT, your public IPv4 is shared and inbound
-connections do not reach you, no matter what the firewall says. Dirin flags
-this when the address it learns is in the carrier-grade NAT range
-(`100.64.0.0/10`).
-
-Options:
-
-- Ask the ISP for a real public IPv4 (sometimes a cheap add-on).
-- Change the tunnel port to something the network forwards, if you have any
-  inbound path at all (some mobile carriers do not).
-- Until a relay/DERP-style mode exists (see roadmap), CGNAT without a public
-  address means Dirin cannot work from that network.
-
-Also check IPv6: Dirin talks IPv4 only. `Endpoint` is an IPv4 literal.
-
----
-
-## VPNs and other tunnels on the same machine
-
-Dirin is **not** a VPN service. It does not move your traffic through a third
-party and it does not hide you from your ISP. It is a private cable between two
-machines you already own, and the other side sees exactly the services you
-expose.
-
-**A commercial VPN running at the same time.** NordVPN, ProtonVPN, Mullvad and
-similar tools install their own routes, and most of them add a firewall rule
-that drops anything that is not their tunnel. Two things break:
-
-- Their kill switch drops Dirin's UDP traffic, so the handshake never arrives.
-  Allow UDP `<port>` in that app, or turn the VPN off while you host.
-- Their default route swallows the tunnel subnet. With `route_all = yes` on
-  your side and a VPN on theirs, packets go to the wrong device.
-
-The safe order is: start Dirin first, check `wg show` shows a handshake, then
-turn the other VPN on. If the handshake stops after that, the other app is the
-one to configure.
-
-**Another WireGuard tunnel already using `wg0`.** Interface names are global.
-If another tool already owns `wg0`, Dirin's apply step rewrites that file. Change
-`tunnel.interface` to something unused (`wg7`, `dirin`) in
-[Settings reference](#settings-reference) before you press apply.
-
-**The tunnel subnet clashes with a network you use.** The default
-`10.8.0.0/24` is a popular choice, and some routers, offices and other VPNs also
-use `10.8.0.0/24`. The symptom is "connected, but nothing answers". Pick a subnet
-that nothing else on either side uses, for example `10.77.0.0/24`, and send the
-person a new bundle afterwards. `host_ip` must stay inside that subnet.
-
-**MTU problems.** If ping works but large transfers stall or SSH hangs after
-login, the path MTU is smaller than the tunnel's. Lower `tunnel.mtu` from `1380`
-to `1280` on both sides and reconnect. `1280` is the safe floor for IPv4.
-
----
-
-## Settings reference
-
-The window writes `~/.config/dirin/settings.ini` (or
-`$XDG_CONFIG_HOME/dirin/settings.ini`, or `DIRIN_CONFIG_DIR` if set). The file
-is plain ini and meant to be editable by hand.
-
-| Section | Key | Default | Meaning |
-| --- | --- | --- | --- |
-| `tunnel` | `interface` | `wg0` | WireGuard interface and config file name. |
-| `tunnel` | `port` | `51820` | UDP listen port; must match the router forward. |
-| `tunnel` | `subnet` | `10.8.0.0/24` | Tunnel network. |
-| `tunnel` | `host_ip` | `10.8.0.1` | Host address inside the tunnel. |
-| `tunnel` | `mtu` | `1380` | MTU for both sides. |
-| `tunnel` | `keepalive` | `25` | `PersistentKeepalive` for every guest. |
-| `access` | `share_lan` | `yes` | Give the guests the whole home LAN, not just this host. |
-| `access` | `route_all` | `no` | Send a guest's entire internet traffic through the host. |
-| `access` | `dns` | *(empty)* | DNS server pushed to the guests; empty means "do not touch". |
-| `host` | `enabled` | `no` | The hosting switch. Off means the tunnel is down. |
-| `watch` | `interval` | `60` | Seconds between public-IP checks (minimum 15). |
-| `peer` | `name` | *(empty)* | Your own name, shown to the people you invite. |
-| `messenger` | `enabled` | `yes` | Run the built-in chat on the tunnel. |
-| `messenger` | `port` | `51821` | Chat TCP port, bound to the tunnel address only. |
-| `ui` | `language` | `en` | Interface language, `en` or `fa`. |
-
-Each guest gets their own address from the `subnet`, starting at `.2` and
-skipped if it is already taken. There is no fixed `peer_ip` any more: that key
-from older versions is read once and turned into the first person in the list.
-
-Secrets are **not** in `settings.ini`:
-
-- `~/.config/dirin/state.json` — both key pairs, last endpoint (0600).
-- `~/.config/dirin/secrets.ini` — optional router password (0600).
-- `~/.config/dirin/<interface>.conf` and `peer.conf` — generated copies.
-- `~/.config/dirin/dirin.log` — private log, keys redacted.
-
----
-
-## FAQ
-
-**Do I need an account or a server somewhere?**
-No. There is no Dirin service. The only third parties involved are public
-echo services used to learn your IP address.
-
-**Can I connect two friends at once?**
-Yes. Every person in the People page gets their own key, their own tunnel
-address and their own bundle. Adding or removing one does not touch the others,
-and the switch next to the name turns one person off without deleting them.
-
-**My friend's IP changed. What now?**
-The host is the side that accepts connections; the guest dials. If *your*
-public IP changed, the watcher updates the bundles — send the new one to
-whoever needs it. If a guest's own IP changed, nothing on your side needs to
-change: WireGuard remembers the last seen endpoint and accepts the new one. A
-guest can also paste a new share code to move to a new endpoint.
-
-**Does `route_all = yes` make me a VPN provider?**
-It routes a guest's internet traffic through your connection. That is a real
-cost and a real legal consideration in some places. It is off by default and
-you can leave it off per person by not enabling it.
-
-**Why does the tunnel go down after a reboot?**
-`wg-quick@<interface>` is enabled by the apply step; the watcher timer repairs
-it within a minute. If both are missing, re-run apply. Remember that hosting is
-off by default after a restart only if you turned the switch off yourself.
-
-**Why does the GUI ask for a password every time?**
-The root step is what writes `/etc/wireguard` and reloads the firewall. pkexec
-caches the authorization for a while; a password-less rule is left to the
-administrator on purpose.
-
-**Is the share code a secret?**
-No. It contains only the endpoint and a MAC that proves it came from someone
-holding your public key. Never share `state.json`, the per-person `.conf` files
-or the zip with anyone but that person.
-
-**Does it work on macOS or phones?**
-Either side can be Linux or Windows today. A guest on macOS or a phone works
-too, because the config is standard WireGuard: import `dirin-<name>.conf` and
-the tunnel comes up. Only the bundled helper scripts are Windows and Linux.
-
-**Is the chat stored anywhere?**
-No. Messages live in memory on the two machines and disappear when the window
-closes. Nothing is written to disk and nothing goes through a server.
-
-**How do I start over with new keys?**
-Delete `~/.config/dirin/state.json` (the window generates new keys), then apply
-and deliver new bundles. Every old bundle stops working.
-
----
+- Everything Dirin stores lives in the config directory: Linux
+  `~/.config/dirin` (or `$XDG_CONFIG_HOME/dirin`), Windows `%APPDATA%\dirin`.
+  Override with `DIRIN_CONFIG_DIR`.
+- `settings.ini` holds non-secret settings; `secrets.ini` (mode 0600) holds the
+  router password; `state.json` holds host keys and peers; `guest/` holds the
+  guest profile and `dirin-guest.conf`.
+- Received files go to `~/Downloads/Dirin` (`DIRIN_RECEIVED_DIR` overrides).
+- No account, no cloud relay, no telemetry. WireGuard encrypts the tunnel.
+- Messenger links authenticate with an HMAC-SHA256 proof derived from both
+  WireGuard public keys and the subnet. Messages are kept in memory for the
+  session (up to 500 entries) and are not written to disk; received files are
+  written to the received folder.
+- D2 codes contain a private key. Share them privately and never paste them in
+  a public issue. Redact `PrivateKey =` lines before sharing logs/configs.
+- MCP LAN rooms are readable by anything that can read the config directory;
+  treat them as local-only.
 
 ## Project layout
 
-```
-dirin/
-  dirin/
-    __init__.py    name, tagline, version
-    paths.py       config dir, secret-safe writes, redaction
-    keys.py        WireGuard keypair generation (wg or pure Python)
-    wgconf.py      the .conf dialect reader/writer
-    sharecode.py   D1 address codes and D2 whole-profile codes
-    netinfo.py     public IP by majority vote, CGNAT check, peer handshake
-    settings.py    settings.ini + secrets.ini
-    state.py       key pairs, endpoint, generated configs
-    hostops.py     root side: config, firewall, forwarding, service, watcher
-    engine.py      snapshot / apply / bundle, shared by GUI and watcher
-    ini.py         comment-preserving ini helper
-    ui.py          bilingual GTK4/libadwaita window (host and guest tabs)
-  host/
-    dirin-root.py  the only process that runs as root (probe|fix)
-    dirin-watch.py public-IP watcher, oneshot or --loop
-  packaging/
-    dirin-watch.service, dirin-watch.timer   systemd units with @DIRIN_DIR@ / @DIRIN_USER@
-    build-deb.sh                             builds dist/dirin_<version>_amd64.deb
-    windows/                                 NSIS script, icon and notes for the Windows installer
-    build-windows-installer.sh               builds dist/setup.exe with NSIS (native or Wine)
-  client/          sources copied into the Windows bundle
-  tests/           pytest suite
-    d2/                                      D2 fixtures, generator and PowerShell round-trip check
-  dist/            generated bundles (git-ignored)
+```text
+crates/
+  dirin-core/     Rust library: keys, sharecode, wgconf, state, settings,
+                  netinfo, router, hostops, engine, diagnose, guest,
+                  messenger (text/files/calls/screen/relay), audio, capture, mcp
+  dirin-app/      Tauri 2 desktop app + modern Persian UI (ui/)
+  dirin-helper/   privileged helper (probe/fix/down/guest-up/guest-down/watch)
+  dirin-mcp/      stdio MCP server binary
+packaging/        deb builder, launcher, desktop entry, icons, polkit policy,
+                  systemd units, Windows NSIS installer
+tests/d2/         six D2 fixtures with expected fields and exact wg-quick text
+.github/          Linux CI and Windows beta installer workflows
 ```
 
----
+The Python/GTK implementation and PowerShell client from 1.x were retired once
+the Rust rewrite passed the ported tests and end-to-end checks.
+
+## Testing
+
+- `xvfb-run -a cargo test --workspace --exclude dirin-app` runs:
+  - D1/D2 fixture tests (all 6 cases, bit-for-bit `conf_text` and round-trip);
+  - messenger integration tests: host/guest text, file transfer with SHA-256,
+    call signaling, screen sharing with real capture, and guest-to-guest relay
+    through the host;
+  - MCP tool tests (initialize, tools/list, about, simulated LAN text and
+    files).
+- Linux app verification in this workspace: Tauri debug build, all pages
+  rendered and inspected via Xvfb screenshots, two-process MCP messenger over
+  loopback (text, file, call active, screen frames), and UI end-to-end checks
+  (messenger start, incoming text/file, typed reply delivered to MCP guest,
+  incoming call modal accept/end, screen share accept/view/stop).
+- Not verified here: a real Windows build/run (no MinGW/WebView2 environment),
+  real audio hardware (audio pipeline initialized on this machine but no
+  microphone/speaker was checked for sound), and privileged host/guest tunnel
+  and firewall changes (no admin/root password in this environment).
+
+## Troubleshooting
+
+- **The dashboard takes a few seconds on first load:** it checks public IP
+  witnesses (in parallel with a short timeout) and caches the result briefly.
+- **No public IP / CGNAT:** Diagnostics explains whether sources answered or
+  agreed. CGNAT needs a different network path; port forwarding on the home
+  router is not enough.
+- **Router refuses automatic port opening:** use Manual guide; the diagnostics
+  page shows gateway, local IP and the exact port.
+- **Messenger does not start:** it listens on the tunnel address only, so the
+  tunnel must be up. Start hosting or join a host first.
+- **Guest-to-guest traffic fails:** the host must be online (it relays frames)
+  and both guests need the host's roster (automatic after connecting).
+- **No microphone/speaker:** the call returns an error and ends cleanly; install
+  PipeWire/PulseAudio/ALSA tools or check the Windows audio device.
+- **Screen sharing fails on Linux:** install `grim` for Wayland or ImageMagick
+  (`import`) for X11.
 
 ## Roadmap
 
-These are planned, not implemented:
-
-- Router automation (port forward and DHCP reservation from the app). Settings
-  keys exist for it, no module does the work yet.
-- Automatic re-delivery of a changed endpoint: today a new bundle has to be
-  sent by hand, or the guest pastes the new share code.
-- A relay/DERP-style fallback for CGNAT networks.
-- A native macOS and Android client; the standard `.conf` works there today,
-  but the helper scripts do not.
-
----
+- Run and test the Windows beta on real Windows machines (audio, firewall,
+  WebView2, installer).
+- Optional brand-specific router login APIs alongside UPnP/NAT-PMP.
+- More UI languages (the 2.0 UI is Persian RTL; the core keeps English keys).
+- Multi-host mesh and group calls.
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE). Copyright (c) 2026 PersianBear Studio.
+Dirin is free software under the **GNU General Public License v3.0 or later**
+(`GPL-3.0-or-later`). You may use, study, share and modify it; if you distribute
+a modified version, you must make its source available under the same license.
+It is provided “as is”, without warranty of any kind. See [LICENSE](LICENSE).
 
-This program is free software: you can redistribute it and/or modify it under
-the terms of the GNU General Public License as published by the Free Software
-Foundation, either version 3 of the License, or (at your option) any later
-version. It comes with no warranty, to the extent permitted by law.
-
+Made with ♥ by **PersianBearStudio** ·
+[GitHub](https://github.com/PersianBearStudio/dirin) ·
+[Organization](https://github.com/PersianBearStudio) ·
+[Website](https://pearsianbearstudio.persianbearstudio.workers.dev)

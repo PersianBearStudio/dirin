@@ -1,0 +1,16 @@
+[package]
+name = "dirin-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "dirin-mcp"
+path = "src/main.rs"
+
+[dependencies]
+dirin-core = { path = "../dirin-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

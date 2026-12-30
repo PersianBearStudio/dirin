@@ -1,14 +1,13 @@
 #!/bin/sh
-# Dirin launcher. The app is installed as a Python package in /usr/lib/dirin;
-# a source checkout has it in the parent of this script's folder.
+# Dirin launcher. The Rust/Tauri app is installed in /usr/lib/dirin; a source
+# checkout has the binary in target/release.
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
-for candidate in /usr/lib/dirin "$SELF_DIR/../lib/dirin" "$SELF_DIR/.."; do
-    if [ -f "$candidate/dirin/__main__.py" ]; then
-        PYTHONPATH="$candidate${PYTHONPATH:+:$PYTHONPATH}"
-        export PYTHONPATH
-        break
+for candidate in /usr/lib/dirin/dirin "$SELF_DIR/../lib/dirin/dirin" "$SELF_DIR/../target/release/dirin" "$SELF_DIR/../target/debug/dirin"; do
+    if [ -x "$candidate" ]; then
+        exec "$candidate" "$@"
     fi
 done
 
-exec /usr/bin/python3 -m dirin "$@"
+echo "Dirin binary not found. Build it with: cargo build --release -p dirin-app" >&2
+exit 1

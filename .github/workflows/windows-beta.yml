@@ -1,0 +1,27 @@
+name: Windows beta installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  windows-beta:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Rust binaries for Windows
+        run: cargo build --release --locked -p dirin-app -p dirin-helper -p dirin-mcp
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
+      - name: Build installer
+        shell: bash
+        run: |
+          export MAKENSIS="/c/Program Files (x86)/NSIS/makensis.exe"
+          bash packaging/build-windows-installer.sh
+      - name: Upload installer (beta)
+        uses: actions/upload-artifact@v4
+        with:
+          name: dirin-windows-beta-setup
+          path: dist/setup.exe
