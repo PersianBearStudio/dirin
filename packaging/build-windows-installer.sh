@@ -77,7 +77,8 @@ fi
 mkdir -p "$ROOT/dist"
 case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*)
-        "$MAKENSIS" /V2 "/DVERSION=$VERSION" packaging/windows/dirin.nsi
+        MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" \
+            "$MAKENSIS" /V2 "/DVERSION=$VERSION" packaging/windows/dirin.nsi
         ;;
     *)
         case "$MAKENSIS" in
