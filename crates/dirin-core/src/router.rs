@@ -134,7 +134,9 @@ fn tag(text: &str, name: &str) -> String {
         let content_start = start + open_end + 1;
         let closing = format!("</{}>", needle);
         if let Some(end_rel) = lower[content_start..].find(&closing) {
-            return text[content_start..content_start + end_rel].trim().to_string();
+            return text[content_start..content_start + end_rel]
+                .trim()
+                .to_string();
         }
         search_from = content_start;
     }
@@ -221,7 +223,9 @@ fn extract_xml_tag(text: &str, name: &str) -> String {
         let content_start = start + open_end + 1;
         let closing = format!("</{needle}>");
         if let Some(end_rel) = lower[content_start..].find(&closing) {
-            return text[content_start..content_start + end_rel].trim().to_string();
+            return text[content_start..content_start + end_rel]
+                .trim()
+                .to_string();
         }
         search = content_start;
     }
@@ -357,7 +361,8 @@ pub fn close_upnp(device: &IgdDevice, port: u16) -> bool {
 
 fn natpmp_request(payload: &[u8], gateway: &str, timeout: f64) -> Option<Vec<u8>> {
     let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-    sock.set_read_timeout(Some(Duration::from_secs_f64(timeout))).ok()?;
+    sock.set_read_timeout(Some(Duration::from_secs_f64(timeout)))
+        .ok()?;
     let addr: SocketAddr = format!("{gateway}:5351").parse().ok()?;
     sock.send_to(payload, addr).ok()?;
     let mut buf = [0u8; 512];
@@ -416,8 +421,8 @@ pub struct RouterGuess {
 }
 
 const VENDORS: &[&str] = &[
-    "tplink", "asus", "netgear", "mikrotik", "huawei", "tp-link", "dlink", "linksys",
-    "fritz", "archer", "deco", "xmi", "realtron",
+    "tplink", "asus", "netgear", "mikrotik", "huawei", "tp-link", "dlink", "linksys", "fritz",
+    "archer", "deco", "xmi", "realtron",
 ];
 
 fn auth_hint(html: &str) -> String {
@@ -428,7 +433,10 @@ fn auth_hint(html: &str) -> String {
     if blob.contains("luci") || blob.contains("openwrt") {
         return "openwrt".into();
     }
-    if blob.contains("basic-auth") || blob.contains("www-authenticate") || blob.contains("basic realm") {
+    if blob.contains("basic-auth")
+        || blob.contains("www-authenticate")
+        || blob.contains("basic realm")
+    {
         return "basic".into();
     }
     if blob.contains("weblogin") || blob.contains("form") {
@@ -451,12 +459,18 @@ pub fn probe_router(address: &str, timeout: u64) -> RouterGuess {
         let (server, www_auth, html) = match agent.get(&url).call() {
             Ok(response) => (
                 response.header("Server").unwrap_or("").to_string(),
-                response.header("WWW-Authenticate").unwrap_or("").to_string(),
+                response
+                    .header("WWW-Authenticate")
+                    .unwrap_or("")
+                    .to_string(),
                 response.into_string().unwrap_or_default(),
             ),
             Err(ureq::Error::Status(_, response)) => (
                 response.header("Server").unwrap_or("").to_string(),
-                response.header("WWW-Authenticate").unwrap_or("").to_string(),
+                response
+                    .header("WWW-Authenticate")
+                    .unwrap_or("")
+                    .to_string(),
                 response.into_string().unwrap_or_default(),
             ),
             Err(_) => continue,
@@ -518,9 +532,8 @@ pub fn open_port(port: u16) -> PortResult {
         result.brand = guess.brand.clone();
         result.model = guess.model.clone();
         result.login = guess.login.clone();
-        result.reason = format!(
-            "The router {name} has neither UPnP nor NAT-PMP; forward the port by hand"
-        );
+        result.reason =
+            format!("The router {name} has neither UPnP nor NAT-PMP; forward the port by hand");
         return result;
     }
     PortResult {
@@ -532,6 +545,136 @@ pub fn open_port(port: u16) -> PortResult {
 /// Keep an UPnP mapping alive (routers drop leases). Returns the mapping result.
 pub fn renew_mapping(port: u16) -> PortResult {
     open_port(port)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RouterCheck {
+    pub checked: bool,
+    pub upnp: bool,
+    pub natpmp: bool,
+    pub mapped: Option<bool>,
+    pub mapped_to: String,
+    pub external_ip: String,
+    pub public_ip: String,
+    pub double_nat: bool,
+    pub message: String,
+}
+
+fn natpmp_external_ip(gateway: &str) -> String {
+    if gateway.is_empty() {
+        return String::new();
+    }
+    let Some(reply) = natpmp_request(&[0, 0], gateway, 1.5) else {
+        return String::new();
+    };
+    if reply.len() < 12 || reply[1] != 128 {
+        return String::new();
+    }
+    format!("{}.{}.{}.{}", reply[8], reply[9], reply[10], reply[11])
+}
+
+/// Verify the router configuration without changing it. UPnP can report
+/// whether the UDP port is already mapped to this computer and whether the
+/// router's WAN address matches the public IP; NAT-PMP only exposes the WAN IP.
+pub fn check_router_config(port: u16, public_ip: &str) -> RouterCheck {
+    let local = netinfo::local_net();
+    let mut out = RouterCheck {
+        public_ip: public_ip.to_string(),
+        ..Default::default()
+    };
+    if let Some(device) = discover_igd(2.0) {
+        out.checked = true;
+        out.upnp = true;
+        let (ok_ip, ip_text) = soap(&device, "GetExternalIPAddress", "", 5);
+        if ok_ip {
+            out.external_ip = tag(&ip_text, "NewExternalIPAddress");
+        }
+        let body = format!(
+            "<NewRemoteHost></NewRemoteHost><NewExternalPort>{port}</NewExternalPort><NewProtocol>UDP</NewProtocol>"
+        );
+        let (ok, text) = soap(&device, "GetSpecificPortMappingEntry", &body, 5);
+        if ok {
+            let internal = tag(&text, "NewInternalClient");
+            out.mapped_to = internal.clone();
+            out.mapped = Some(!internal.is_empty() && internal == local.ip);
+        } else if text.contains("714") || text.contains("NoSuchEntryInArray") {
+            out.mapped = Some(false);
+        } else {
+            out.mapped = None;
+        }
+    } else if !local.gateway.is_empty() {
+        let ext = natpmp_external_ip(&local.gateway);
+        if !ext.is_empty() {
+            out.natpmp = true;
+            out.external_ip = ext;
+        }
+    }
+    if !out.external_ip.is_empty() && !public_ip.is_empty() && out.external_ip != public_ip {
+        out.double_nat = true;
+    }
+    out.message = if out.upnp {
+        match out.mapped {
+            Some(true) => format!("UPnP reports UDP {port} is forwarded to this computer"),
+            Some(false) if !out.mapped_to.is_empty() => {
+                format!(
+                    "UPnP reports UDP {port} is mapped to {ip}, not this computer",
+                    ip = out.mapped_to
+                )
+            }
+            Some(false) => format!("UPnP reports UDP {port} is not forwarded yet"),
+            None => "UPnP answered, but the port mapping could not be read".into(),
+        }
+    } else if out.natpmp {
+        "NAT-PMP is available, but it cannot read the existing mapping. Test with a guest connection.".into()
+    } else {
+        "This router does not expose UPnP or NAT-PMP, so Dirin cannot verify the rule automatically. Use the router status page and a guest connection test.".into()
+    };
+    if out.double_nat {
+        out.message.push_str(&format!(
+            " Also, the router's external address ({}) differs from the public IP ({}): this is double NAT/CGNAT, so forwarding on this router alone may not be enough.",
+            out.external_ip, out.public_ip
+        ));
+    }
+    out
+}
+
+/// Official vendor documentation used by the manual guide. Only verified
+/// sources are listed; unknown brands fall back to a generic guide.
+pub fn guide_sources(brand: &str) -> Vec<(&'static str, &'static str)> {
+    match brand.to_lowercase().as_str() {
+        "tplink" => vec![(
+            "TP-Link: How to set up port forwarding",
+            "https://www.tp-link.com/us/support/faq/1379/",
+        )],
+        "asus" => vec![(
+            "ASUS: Virtual Server / Port Forwarding",
+            "https://www.asus.com/support/faq/1037906/",
+        )],
+        "huawei" => vec![(
+            "Huawei: How do I configure port mapping rules",
+            "https://consumer.huawei.com/en/support/content/en-us15806329/",
+        )],
+        "netgear" => vec![(
+            "NETGEAR: Port forwarding to a local server",
+            "https://kb.netgear.com/24289/How-do-I-set-up-port-forwarding-to-a-local-server-on-my-NETGEAR-router",
+        )],
+        "dlink" => vec![(
+            "D-Link: Port Forwarding / Virtual Server",
+            "https://www.dlink.com/en/support/faq/modems/dsl-modems/dsl-series/how-do-i-setup-port-forwarding-or-virtual-server-on-the-dsl-g624t",
+        )],
+        "mikrotik" => vec![(
+            "MikroTik RouterOS: NAT / destination NAT",
+            "https://manual.mikrotik.com/docs/firewall-and-quality-of-service/firewall/nat/",
+        )],
+        "fritz" => vec![(
+            "FRITZ!Box: Setting up port sharing",
+            "https://fritz.com/en/apps/knowledge-base/fritz-box-7530/34_setting-up-port-sharing-in-the-fritz-box",
+        )],
+        _ => vec![(
+            "Port forwarding guide (generic)",
+            "https://portforward.com/how-to-port-forward/",
+        )],
+    }
 }
 
 /// Human-readable router guide steps for a given port and local address.

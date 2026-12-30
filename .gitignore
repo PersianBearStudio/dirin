@@ -3,10 +3,6 @@
 **/target/
 Cargo.lock.bak
 
-# Tauri generated files
-crates/dirin-app/gen/
-crates/dirin-app/target/
-
 # Python leftovers (scripts/tools only; the app is Rust)
 __pycache__/
 *.py[cod]

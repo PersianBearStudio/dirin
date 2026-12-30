@@ -1,5 +1,5 @@
 #!/bin/sh
-# Dirin launcher. The Rust/Tauri app is installed in /usr/lib/dirin; a source
+# Dirin launcher. The native Rust app is installed in /usr/lib/dirin; a source
 # checkout has the binary in target/release.
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 

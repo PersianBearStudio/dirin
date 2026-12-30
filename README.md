@@ -3,8 +3,9 @@
 Dirin is a self-hosted WireGuard network and full messenger. One machine hosts
 the tunnel, friends and devices join with a single code, and everyone can talk,
 send files, make voice calls and share screens over the private tunnel. The
-whole app was rewritten in Rust with a modern Tauri 2 UI that is the same on
-Linux and Windows.
+whole app was rewritten in Rust with a native Rust UI (iced) that is the same
+on Linux and Windows — no WebView, no browser engine and no separate web page
+to drift from the core.
 
 > **Windows build is beta.** The Rust code, firewall helper and installer are
 > shared with Linux, and CI builds the Windows installer, but this release has
@@ -22,9 +23,26 @@ Linux and Windows.
 - **Rust core (`dirin-core`)** for keys, share codes, WireGuard configs, state,
   settings, network detection, router/UPnP, firewall helpers, diagnostics and
   the messenger protocol.
-- **One modern UI (`dirin-app`)** built with Tauri 2: RTL Persian interface with
-  Dashboard, Hosting, People, Join, Messenger, Diagnostics, Settings and About
-  pages. The same window runs on Linux and Windows (Windows is beta).
+- **One native UI (`dirin-app`)** built with iced and tiny-skia in pure Rust:
+  English by default with a one-click Persian RTL switch from the top bar or
+  Settings, dark/light/system themes, and Dashboard, Hosting, Connect, People,
+  Messenger, Diagnostics, Settings and About pages. The same window runs on
+  Linux and Windows (Windows is beta) and talks to `dirin-core` directly.
+- **Public IP refresh and VPN warning**: the dashboard shows the public IP with
+  a Refresh IP button and says clearly that it must be the real home IP, not a
+  VPN IP. When a VPN/TUN interface is active (or the default route goes through
+  one) the app warns that the IP, UPnP and incoming connections can break.
+  Refreshing updates the endpoint, WireGuard configs and D1/D2 codes.
+- **Editable host address and codes**: the host address (IPv4 or hostname) can
+  be edited on Hosting, and the endpoint inside a D2 code can be changed before
+  copying it; D1 and D2 codes and configs are rebuilt with the new address.
+  Copy buttons sit next to every code, key and guide value.
+- **Router and firewall help**: automatic UPnP/NAT-PMP port opening, a router
+  settings check (mapping target, external IP, double NAT), a verified manual
+  guide with official vendor sources (and an honest generic path when no
+  manual exists, e.g. Realtron WebServer 1.1), and a firewall check that uses
+  `pkexec` when available so the GNOME/KDE password prompt appears instead of
+  failing on `sudo -n`.
 - **Full messenger over the tunnel**:
   - group text chat for every connected device;
   - file transfer in both directions (saved to `Downloads/Dirin`);
@@ -41,8 +59,10 @@ Linux and Windows.
   tunnel, `messenger_*` tools for the real messenger, and `lan_*` tools that
   simulate a LAN room so two AI agents can exchange messages and files even
   outside the same network.
-- **About page** with version, PersianBearStudio, GitHub links, the website and
-  the GPL-3.0-or-later explanation.
+- **About page** with the installed version, platform-specific label (Linux,
+  or Windows Beta only on Windows), PersianBearStudio, GitHub links, the
+  website, the native-Rust technology note and the GPL-3.0-or-later
+  explanation.
 - **Router and firewall fixes**: automatic port opening uses UPnP IGD or
   NAT-PMP, falls back to a clear manual guide, only opens the rules Dirin needs
   (no 80/443), removes stale web ports, and adds the messenger TCP rule on the
@@ -81,7 +101,8 @@ flowchart LR
 
 ### Linux
 
-- A desktop with WebKitGTK 4.1, GTK 3 and libsoup 3 (for the Tauri window).
+- An X11 or Wayland desktop. The UI renders with tiny-skia in pure Rust; no
+  WebKitGTK, GTK, libsoup or WebView is needed.
 - `wireguard-tools` and `iproute2`.
 - `pkexec` (polkit) or `sudo` for the privileged helper.
 - A firewall manager is optional; Dirin knows firewalld, ufw, nftables and
@@ -89,13 +110,15 @@ flowchart LR
 - Optional for messenger media: `pipewire-bin` / `pulseaudio-utils` /
   `alsa-utils` for voice, and `grim` (Wayland) or ImageMagick `import` (X11)
   for screen sharing. `wl-clipboard` or `xclip` enables copy buttons.
-- `xdg-utils` opens links and folders.
+- `xdg-utils` opens links and folders; `zenity` or `kdialog` provides the
+  file picker (the xdg-desktop-portal fallback is used when neither is
+  installed).
 
 The `.deb` declares these dependencies and recommends.
 
 ### Windows (beta)
 
-- 64-bit Windows 10/11 with the WebView2 runtime (normally already present).
+- 64-bit Windows 10/11. The native UI needs no WebView2 runtime.
 - WireGuard for Windows; the installer bundles the pinned 1.1.1 MSI and leaves
   an existing install untouched.
 - Administrator approval (UAC) for WireGuard, firewall rules and the guest
@@ -154,26 +177,36 @@ example by the workflow) and placed in `build/windows/`. See
 
 ### Host (Linux or Windows — same steps)
 
-1. Open **People**, enter a name and press **Add**. Repeat for every device or
-   person.
-2. Press **D2 code** next to a person and send that code to them privately.
-3. Open **Hosting** and press **Start hosting** (or **Re-apply / repair
+1. Turn off any VPN/TUN interface. On the Dashboard, check the public IP and
+   press **Refresh IP** if needed; it must be your real home IP, and configs and
+   codes are rebuilt with it.
+2. Open **People**, enter a name and press **Add person**. Repeat for every
+   device or person.
+3. Press **D2 code** next to a person. In the code window you can edit the host
+   address inside the code, then press **Copy D2 code** and send it privately.
+4. Open **Hosting** and press **Start hosting** (or **Re-apply / repair
    firewall**). Approve the administrator prompt.
-4. If the router supports UPnP IGD or NAT-PMP, press **Open port on router**;
-   if automatic opening fails, Dirin opens the manual guide automatically.
-   **Manual guide** is always available to forward the UDP tunnel port to this
-   computer.
-5. Optionally press **Client bundle** to create `~/Dirin/Dirin-Client/` with the
+5. Press **Open port automatically**; if automatic UPnP/NAT-PMP opening fails,
+   Dirin opens the manual guide automatically. **Manual guide** is always
+   available and includes exact values, copy buttons and verified vendor
+   reference links. Use **Check router settings** to see whether the port is
+   mapped to this computer, where it points instead, and whether double
+   NAT/CGNAT is present.
+6. If the host IP changes, edit the host address on **Hosting** and press
+   **Update address**; D1/D2 codes and configs are rebuilt with the new
+   address.
+7. Optionally press **Client bundle** to create `~/Dirin/Dirin-Client/` with the
    host config, one config per person and their D2 codes.
 
 ### Guest (Linux or Windows — same steps)
 
-1. Open **Join** and paste a D2 code, or load a `dirin.conf` file, then press
+1. Open **Connect** and paste a D2 code, or load a `dirin.conf` file, then press
    **Connect**. Approve the administrator prompt.
 2. The tunnel comes up and the messenger starts automatically.
-3. To reconnect later, press **Reconnect with saved settings**.
+3. To reconnect later, press **Reconnect saved**.
 4. If the host's public IP changes, enter a new D1/D2 code or `IP:port` under
-   **Change host address**; keys are kept and the config is updated.
+   **Change host address without changing keys** and press **Update and
+   reconnect**; keys are kept and the config is updated.
 
 ### Messenger
 
@@ -195,7 +228,20 @@ example by the workflow) and placed in `build/windows/`. See
 - If no audio device is available, the call ends with a clear error instead of
   hanging.
 
-### Firewall and router rules
+#### Diagnostics and Settings
+
+- **Diagnostics** shows every check, the VPN warning, **Check firewall
+  (admin)** (approve the polkit or UAC prompt) and the router card with **Try
+  automatic (UPnP/NAT-PMP)**, **Manual guide** and **Check router settings**.
+- **Settings** has a sticky save bar, so **Save settings** stays visible while
+  scrolling. Language (English/فارسی) and theme (System/Dark/Light) also switch
+  immediately from the top bar; numeric fields are plain text inputs with no
+  spinner buttons.
+- **About** shows the installed version, the current platform label (Linux, or
+  Windows Beta only on Windows), PersianBearStudio, links, the native Rust/iced
+  technology note and the GPL-3.0-or-later license.
+
+## Firewall and router rules
 
 Dirin only touches the rules it needs:
 
@@ -317,7 +363,8 @@ crates/
   dirin-core/     Rust library: keys, sharecode, wgconf, state, settings,
                   netinfo, router, hostops, engine, diagnose, guest,
                   messenger (text/files/calls/screen/relay), audio, capture, mcp
-  dirin-app/      Tauri 2 desktop app + modern Persian UI (ui/)
+  dirin-app/      native Rust desktop app (iced): main.rs, views.rs,
+                  theme.rs, icons.rs, i18n.rs
   dirin-helper/   privileged helper (probe/fix/down/guest-up/guest-down/watch)
   dirin-mcp/      stdio MCP server binary
 packaging/        deb builder, launcher, desktop entry, icons, polkit policy,
@@ -338,12 +385,17 @@ the Rust rewrite passed the ported tests and end-to-end checks.
     through the host;
   - MCP tool tests (initialize, tools/list, about, simulated LAN text and
     files).
-- Linux app verification in this workspace: Tauri debug/release builds, all
-  pages rendered and inspected via Xvfb screenshots, two-process MCP messenger
-  over loopback (text, file, call active, screen frames), UI end-to-end checks
-  (messenger start, incoming text/file, typed reply delivered to MCP guest,
-  incoming call modal accept/end, screen share accept/view/stop), and the real
-  GTK file picker sending a file to an MCP guest with exact content verified.
+- Linux app verification in this workspace: native iced debug/release builds,
+  all pages rendered and inspected via Xvfb screenshots (including the
+  980x660 minimum window), English default and Persian RTL switch persisted in
+  settings, dark/light themes, sticky Settings save bar saving to
+  `settings.ini`, editable D2 endpoint and copy-to-clipboard, host address edit
+  rewriting peer configs, Refresh IP updating the endpoint and configs, VPN
+  warning, the verified manual router guide (Realtron WebServer 1.1 with the
+  honest generic path and official vendor links), router settings check
+  fallback, and a real firewall probe completing through `pkexec` and the
+  release helper on this host; plus two-process MCP messenger over loopback
+  (text, file, call active, screen frames) from the earlier verification.
 - Privileged helper verification in an isolated user+network+mount namespace
   (no host changes): real `wg-quick` and WireGuard interface/listen port,
   host `fix`/`probe`/idempotent second `fix`/`down`, LAN and Route All
@@ -378,7 +430,16 @@ the Rust rewrite passed the ported tests and end-to-end checks.
 ## Troubleshooting
 
 - **The dashboard takes a few seconds on first load:** it checks public IP
-  witnesses (in parallel with a short timeout) and caches the result briefly.
+  witnesses (in parallel with a short timeout), detects the firewall and caches
+  the result briefly.
+- **Public IP is wrong or changes:** turn off any VPN/TUN interface (the app
+  shows a warning when one is active), then press Refresh IP. If you use DDNS
+  or a fixed hostname, edit the host address on Hosting; configs and codes are
+  rebuilt with it.
+- **Firewall check says it needs a password or fails:** the check asks polkit
+  via `pkexec`; approve the password prompt. If no prompt appears, install a
+  polkit agent (for example `polkit-gnome` or the KDE one) and try again. On
+  Windows approve the UAC prompt.
 - **No public IP / CGNAT:** Diagnostics explains whether sources answered or
   agreed. CGNAT needs a different network path; port forwarding on the home
   router is not enough.
@@ -396,9 +457,10 @@ the Rust rewrite passed the ported tests and end-to-end checks.
 ## Roadmap
 
 - Run and test the Windows beta on real Windows machines (audio, firewall,
-  WebView2, installer).
+  installer).
 - Optional brand-specific router login APIs alongside UPnP/NAT-PMP.
-- More UI languages (the 2.0 UI is Persian RTL; the core keeps English keys).
+- More UI languages (the 2.0 UI is English by default with a Persian RTL
+  switch; the core keeps English keys).
 - Multi-host mesh and group calls.
 
 ## License

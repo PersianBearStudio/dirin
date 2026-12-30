@@ -23,7 +23,12 @@ pub struct RootResult {
 
 impl RootResult {
     pub fn ok(&self) -> bool {
-        self.returncode == 0 && self.payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+        self.returncode == 0
+            && self
+                .payload
+                .get("ok")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
     }
     pub fn error(&self) -> String {
         if let Some(err) = self.payload.get("error").and_then(|v| v.as_str()) {
@@ -31,10 +36,7 @@ impl RootResult {
                 return err.to_string();
             }
         }
-        self.log
-            .last()
-            .cloned()
-            .unwrap_or_else(|| "failed".into())
+        self.log.last().cloned().unwrap_or_else(|| "failed".into())
     }
 }
 
@@ -81,18 +83,14 @@ fn is_root() -> bool {
     }
 }
 
-fn has_polkit_agent() -> bool {
-    if cfg!(windows) {
-        return false;
-    }
-    hostops::run_cmd(&["pgrep", "-f", "polkit.*agent"], 5).0 == 0
-}
-
 pub fn escalation_method() -> String {
     if is_root() {
         return "root".into();
     }
-    if command_exists("pkexec") && has_polkit_agent() {
+    // Prefer pkexec whenever it exists. GNOME/KDE integrate the polkit agent
+    // into the shell, so `pgrep polkit.*agent` gives false negatives on the
+    // very desktops where pkexec works and `sudo -n` cannot prompt.
+    if command_exists("pkexec") {
         return "pkexec".into();
     }
     if command_exists("sudo") {
@@ -127,23 +125,8 @@ pub fn helper_path() -> Result<PathBuf, String> {
     ))
 }
 
-/// Run `dirin-helper <action> <plan-file>` and parse its @@JSON@@ output.
-pub fn run_root(action: &str, plan: &Plan) -> Result<RootResult, String> {
-    let helper = helper_path()?;
-    let method = escalation_method();
-    if method.is_empty() {
-        return Err("Neither pkexec nor sudo is available".into());
-    }
-    let plan_path = std::env::temp_dir().join(format!(
-        "dirin-plan-{}.json",
-        crate::keys::random_hex(8)
-    ));
-    let text = serde_json::to_string(plan).map_err(|e| e.to_string())?;
-    paths::secure_write(&plan_path, &text).map_err(|e| e.to_string())?;
-    let helper_str = helper.to_string_lossy().to_string();
-    let plan_str = plan_path.to_string_lossy().to_string();
-    let base = vec![helper_str, action.to_string(), plan_str];
-    let (code, out) = if method == "root" {
+fn run_root_command(method: &str, base: &[String]) -> (i32, String) {
+    if method == "root" {
         let refs: Vec<&str> = base.iter().map(|s| s.as_str()).collect();
         hostops::run_cmd(&refs, 180)
     } else if method == "pkexec" {
@@ -154,7 +137,56 @@ pub fn run_root(action: &str, plan: &Plan) -> Result<RootResult, String> {
         let mut cmd = vec!["sudo", "-n"];
         cmd.extend(base.iter().map(|s| s.as_str()));
         hostops::run_cmd(&cmd, 180)
-    };
+    }
+}
+
+fn escalation_error_hint(method: &str, output: &str) -> String {
+    let lower = output.to_lowercase();
+    if method == "pkexec"
+        && (lower.contains("no authentication agent")
+            || lower.contains("not authorized")
+            || lower.contains("dismissed")
+            || lower.contains("error executing command"))
+    {
+        return "Administrator authentication was cancelled or no polkit agent is available. Approve the password prompt, or run `pkexec` from a desktop session.".into();
+    }
+    if method == "sudo" && lower.contains("password is required") {
+        return "Passwordless sudo is not available. Install polkit/pkexec so Dirin can ask for administrator approval in a graphical prompt.".into();
+    }
+    let trimmed = output.trim();
+    if trimmed.is_empty() {
+        "The administrator helper did not run".into()
+    } else {
+        trimmed.lines().last().unwrap_or(trimmed).to_string()
+    }
+}
+
+/// Run `dirin-helper <action> <plan-file>` and parse its @@JSON@@ output.
+pub fn run_root(action: &str, plan: &Plan) -> Result<RootResult, String> {
+    let helper = helper_path()?;
+    let method = escalation_method();
+    if method.is_empty() {
+        return Err("Neither pkexec nor sudo is available".into());
+    }
+    let plan_path =
+        std::env::temp_dir().join(format!("dirin-plan-{}.json", crate::keys::random_hex(8)));
+    let text = serde_json::to_string(plan).map_err(|e| e.to_string())?;
+    paths::secure_write(&plan_path, &text).map_err(|e| e.to_string())?;
+    let helper_str = helper.to_string_lossy().to_string();
+    let plan_str = plan_path.to_string_lossy().to_string();
+    let base = vec![helper_str, action.to_string(), plan_str];
+    let (mut code, mut out) = run_root_command(&method, &base);
+    // If pkexec failed before reaching the helper (missing agent, cancelled
+    // prompt, polkit unavailable), try passwordless sudo as a last resort.
+    let mut used_method = method.clone();
+    if method == "pkexec" && code != 0 && !out.contains("@@JSON@@") && command_exists("sudo") {
+        let (sudo_code, sudo_out) = run_root_command("sudo", &base);
+        if sudo_code == 0 || sudo_out.contains("@@JSON@@") {
+            code = sudo_code;
+            out = sudo_out;
+            used_method = "sudo".into();
+        }
+    }
     let _ = fs::remove_file(&plan_path);
     let mut lines = Vec::new();
     let mut payload = serde_json::Value::Null;
@@ -172,7 +204,7 @@ pub fn run_root(action: &str, plan: &Plan) -> Result<RootResult, String> {
     if !payload.is_object() {
         payload = serde_json::json!({
             "ok": code == 0,
-            "error": lines.last().cloned().unwrap_or_else(|| "root step failed".into())
+            "error": escalation_error_hint(&used_method, &out)
         });
     }
     Ok(RootResult {
@@ -211,6 +243,7 @@ impl PeerStatus {
 pub struct Snapshot {
     pub local: netinfo::LocalNet,
     pub public: netinfo::PublicAddress,
+    pub vpn: netinfo::VpnStatus,
     pub lan_cidr: String,
     pub cgnat: bool,
     pub tunnel_up: bool,
@@ -226,6 +259,7 @@ impl Default for Snapshot {
         Snapshot {
             local: netinfo::LocalNet::default(),
             public: netinfo::PublicAddress::default(),
+            vpn: netinfo::VpnStatus::default(),
             lan_cidr: String::new(),
             cgnat: false,
             tunnel_up: false,
@@ -246,10 +280,7 @@ impl Snapshot {
         self.online_count() > 0
     }
     pub fn peer_seen(&self) -> Option<i64> {
-        self.peers
-            .iter()
-            .filter_map(|peer| peer.seconds_ago)
-            .min()
+        self.peers.iter().filter_map(|peer| peer.seconds_ago).min()
     }
 }
 
@@ -280,8 +311,11 @@ pub fn peer_statuses(state: &State, ifaces: &[&str]) -> Vec<PeerStatus> {
         })
         .collect();
     rows.sort_by(|a, b| {
-        (!a.online, !a.enabled, a.name.to_lowercase())
-            .cmp(&(!b.online, !b.enabled, b.name.to_lowercase()))
+        (!a.online, !a.enabled, a.name.to_lowercase()).cmp(&(
+            !b.online,
+            !b.enabled,
+            b.name.to_lowercase(),
+        ))
     });
     rows
 }
@@ -308,16 +342,23 @@ pub fn refresh_endpoint(settings: &Settings, state: &mut State) -> bool {
 pub fn snapshot(settings: &mut Settings, state: &mut State, want_root: bool) -> Snapshot {
     let mut snap = Snapshot::default();
     snap.local = netinfo::local_net();
+    snap.vpn = netinfo::vpn_status(&settings.interface);
     snap.lan_cidr = settings.lan_cidr();
     snap.public = public_ip(&snap.local.iface);
     if !snap.public.ip.is_empty() {
         snap.cgnat = netinfo::is_private_wan(&snap.public.ip);
     }
-    if !state.endpoint.is_empty() && !snap.public.ip.is_empty() && state.endpoint != snap.public.ip {
-        snap.endpoint_changed = true;
-        if !snap.public.error.is_empty() {
+    if !state.endpoint.is_empty() && !snap.public.ip.is_empty() && state.endpoint != snap.public.ip
+    {
+        if snap.vpn.active {
+            // Never overwrite the real host address with a VPN/TUN exit address
+            // automatically. The UI shows a VPN warning; the user can refresh
+            // manually after turning the VPN off.
+        } else if !snap.public.error.is_empty() {
+            snap.endpoint_changed = true;
             snap.public.ip = state.endpoint.clone();
         } else {
+            snap.endpoint_changed = true;
             state.note_endpoint(&snap.public.ip);
             state.save();
         }
@@ -455,10 +496,7 @@ pub fn stop_hosting(settings: &mut Settings, state: &State) -> ApplyResult {
         result.error = "No way to run as root on this system".into();
         return result;
     }
-    match run_root(
-        "down",
-        &plan_for(settings, state, &settings.lan_cidr()),
-    ) {
+    match run_root("down", &plan_for(settings, state, &settings.lan_cidr())) {
         Ok(root) => {
             result.ok = root.ok();
             if let Some(steps) = root.payload.get("steps") {
@@ -491,8 +529,104 @@ pub fn change_endpoint(
     state
         .enabled_peers()
         .into_iter()
-        .map(|peer| (peer.id.clone(), state.peer_conf_text(settings, peer, "", None)))
+        .map(|peer| {
+            (
+                peer.id.clone(),
+                state.peer_conf_text(settings, peer, "", None),
+            )
+        })
         .collect()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RefreshResult {
+    pub ok: bool,
+    pub old_ip: String,
+    pub new_ip: String,
+    pub changed: bool,
+    pub error: String,
+    pub agree: usize,
+    pub total: usize,
+    pub votes: std::collections::BTreeMap<String, String>,
+}
+
+fn rebuild_bundle_if_present(settings: &Settings, state: &State) {
+    if paths::out_dir().join("Dirin-Client").is_dir() {
+        let _ = build_client_bundle(settings, state);
+    }
+}
+
+/// Force a fresh public-IP lookup and update the host endpoint, WireGuard
+/// configs and (when present) the client bundle from the new address.
+pub fn refresh_public_ip(settings: &mut Settings, state: &mut State) -> RefreshResult {
+    let local = netinfo::local_net();
+    let address = netinfo::public_address_forced(&local.iface, 3);
+    let mut out = RefreshResult {
+        old_ip: state.endpoint.clone(),
+        new_ip: address.ip.clone(),
+        error: address.error.clone(),
+        agree: address.agree(),
+        total: address.total(),
+        votes: address.votes.clone(),
+        ..Default::default()
+    };
+    if address.ip.is_empty() {
+        if out.error.is_empty() {
+            out.error = "Public IP not found".into();
+        }
+        return out;
+    }
+    out.ok = true;
+    out.changed = state.note_endpoint(&address.ip);
+    if out.changed {
+        state.save();
+        netinfo::log(&format!("Public IP refreshed: {}", address.ip));
+    }
+    state.write_configs(settings, "");
+    rebuild_bundle_if_present(settings, state);
+    out
+}
+
+fn valid_endpoint(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 253 || value.contains(char::is_whitespace) {
+        return false;
+    }
+    if value.parse::<std::net::Ipv4Addr>().is_ok() {
+        return true;
+    }
+    value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        && value.contains('.')
+}
+
+/// Set the host address/code endpoint by hand (when the IP is static or the
+/// user uses DDNS), then rewrite configs and rebuild the bundle if present.
+pub fn set_endpoint(
+    settings: &mut Settings,
+    state: &mut State,
+    endpoint: &str,
+) -> Result<RefreshResult, String> {
+    let value = endpoint.trim().to_string();
+    if !valid_endpoint(&value) {
+        return Err("Enter a valid IPv4 address or hostname (for example 203.0.113.5 or myhome.example.com)".into());
+    }
+    let old = state.endpoint.clone();
+    let changed = state.note_endpoint(&value);
+    if changed {
+        state.save();
+        netinfo::log(&format!("Host endpoint set manually: {value}"));
+    }
+    state.write_configs(settings, "");
+    rebuild_bundle_if_present(settings, state);
+    Ok(RefreshResult {
+        ok: true,
+        old_ip: old,
+        new_ip: value,
+        changed,
+        ..Default::default()
+    })
 }
 
 /// The D2 code for one person: everything their side needs, in one text.
@@ -549,8 +683,11 @@ pub fn build_client_bundle(settings: &Settings, state: &State) -> Result<PathBuf
     let out = paths::out_dir().join("Dirin-Client");
     let _ = fs::remove_dir_all(&out);
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    paths::secure_write(&out.join("dirin-host.conf"), &state.host_conf_text(settings))
-        .map_err(|e| e.to_string())?;
+    paths::secure_write(
+        &out.join("dirin-host.conf"),
+        &state.host_conf_text(settings),
+    )
+    .map_err(|e| e.to_string())?;
     for peer in state.enabled_peers() {
         let name = safe_name(peer);
         paths::secure_write(

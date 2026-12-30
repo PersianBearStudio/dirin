@@ -6,18 +6,41 @@ All notable changes to Dirin are listed here. The format follows
 
 ## [2.0.0] - 2026-12-30
 
-The Rust/Tauri rewrite: one codebase and one UI for Linux and Windows, a full
-messenger over the tunnel, an MCP server, safer firewall rules and an About
-page. **The Windows build is beta and has not been run on a real Windows
+The Rust rewrite: one codebase and one native Rust UI for Linux and Windows, a
+full messenger over the tunnel, an MCP server, safer firewall rules and an
+About page. **The Windows build is beta and has not been run on a real Windows
 machine yet.**
 
 ### Added
 
-- **Rust workspace**: `dirin-core` (library), `dirin-app` (Tauri 2 desktop
-  app), `dirin-helper` (privileged helper) and `dirin-mcp` (stdio MCP server).
-- **Modern Persian RTL UI** with Dashboard, Hosting, People, Join, Messenger,
-  Diagnostics, Settings and About pages, glass styling, light/dark themes,
-  toasts and modals. The same interface is used on Linux and Windows.
+- **Rust workspace**: `dirin-core` (library), `dirin-app` (native Rust iced
+  desktop app), `dirin-helper` (privileged helper) and `dirin-mcp` (stdio MCP
+  server).
+- **Native Rust UI (iced + tiny-skia) with no WebView, browser engine or
+  separate web page**: Dashboard, Hosting, Connect, People, Messenger,
+  Diagnostics, Settings and About pages, custom vector canvas icons, English
+  default with a one-click Persian RTL switch from the top bar or Settings,
+  dark/light/system themes, toasts and modals. The same interface is used on
+  Linux and Windows.
+- **Public IP refresh and VPN warning**: the dashboard shows the real public
+  IP with a Refresh IP button and states that it must not be a VPN IP; an
+  active VPN/TUN interface or VPN default route shows a warning that the IP,
+  UPnP and incoming connections can break. Refreshing updates the endpoint,
+  WireGuard configs and D1/D2 codes.
+- **Editable host address and codes**: the host IPv4/hostname can be edited on
+  Hosting and the endpoint inside a D2 code can be changed before copying;
+  configs and D1/D2 codes are rebuilt with the new address, and copy buttons
+  sit next to codes, keys and guide values.
+- **Platform-specific About and sidebar**: the installed version and only the
+  current platform label are shown (Linux builds do not show "Windows Beta",
+  Windows builds do), and About documents the native Rust/iced UI.
+- **Router settings check**: UPnP `GetSpecificPortMappingEntry` and NAT-PMP
+  external-address checks report whether the port is mapped to this computer,
+  where it points instead, and whether double NAT/CGNAT is present.
+- **Verified manual router guide sources**: brand menu hints are backed by
+  official TP-Link, ASUS, Huawei, NETGEAR, D-Link, MikroTik and FRITZ!Box
+  documentation links, with an honest generic path for unknown firmware such
+  as Realtron WebServer 1.1 (no official manual found).
 - **About page** with version `2.0.0`, PersianBearStudio, repository and
   organization GitHub links, the website
   `https://pearsianbearstudio.persianbearstudio.workers.dev`, the
@@ -40,12 +63,12 @@ machine yet.**
 - **Router automation** using UPnP IGD then NAT-PMP, with a manual forwarding
   guide when neither is available, plus gateway/local-IP detection.
 - **Guided manual port forwarding**: when UPnP/NAT-PMP is unavailable or fails,
-  Dirin opens a Persian step-by-step guide with the detected router model and
-  login type, panel URL, this computer's LAN IP and MAC, exact values (`Dirin`,
-  UDP, WAN/LAN port), copyable specs, an open-router-page button, brand menu
-  hints (including Realtron), DHCP reservation advice, test steps and a
-  CGNAT/double-NAT checklist. The Diagnostics router card and Hosting failure
-  banner link to the same guide.
+  Dirin opens a step-by-step guide (English or Persian) with the detected
+  router model and login type, panel URL, this computer's LAN IP and MAC, exact
+  values (`Dirin`, UDP, WAN/LAN port), copyable specs, an open-router-page
+  button, brand menu hints, DHCP reservation advice, test steps, verified
+  reference links and a CGNAT/double-NAT checklist. The Diagnostics router card
+  and Hosting failure banner link to the same guide.
 - **Linux packaging** for the Rust binaries (`build-deb.sh`), launcher, polkit
   policy for `/usr/lib/dirin/dirin-helper`, systemd watcher running
   `dirin-helper watch`, and desktop integration.
@@ -63,7 +86,13 @@ machine yet.**
 - The main app and helper moved from Python/GTK and PowerShell to Rust; the
   Python 1.x implementation and PowerShell client were removed after the port.
 - Host and guest flows are now the same screens on Linux and Windows, keeping
-  the Windows beta label.
+  the Windows beta label only on Windows.
+- Settings use a sticky save bar so Save is always visible, and number inputs
+  are plain text fields without native spinner buttons that turn white in dark
+  mode; the sidebar order is Dashboard, Hosting, Connect, People, Messenger,
+  Diagnostics, Settings, About.
+- The UI is driven by worker messages through a subscription stream instead of
+  constant redraw polling, so an idle window does not spin the CPU.
 - Firewall rules were narrowed to what Dirin actually uses: only the WireGuard
   UDP port, the messenger TCP port on the tunnel interface, and forwarding/NAT
   only when LAN sharing or Route All is enabled. Stale `80/tcp` and `443/tcp`
@@ -82,6 +111,11 @@ machine yet.**
 
 ### Fixed
 
+- **Firewall check works on GNOME/KDE**: privilege escalation now prefers
+  `pkexec` when available instead of deciding from `pgrep polkit.*agent` (which
+  missed GNOME's built-in polkit agent and fell back to `sudo -n`, failing with
+  "sudo: a password is required"); it falls back to `sudo -n` only if `pkexec`
+  fails before running the helper, and shows a clear polkit hint.
 - Dashboard startup no longer blocks the UI thread; the initial load runs
   public-IP checks in the background and renders in a few seconds.
 - Modal buttons work (removed event propagation that swallowed clicks), toasts

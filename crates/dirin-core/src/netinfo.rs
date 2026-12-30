@@ -63,7 +63,10 @@ pub fn run(cmd: &[&str], timeout_secs: u64) -> (i32, String) {
     }
 }
 
-fn run_command_with_timeout(mut command: Command, timeout_secs: u64) -> Result<(i32, String), String> {
+fn run_command_with_timeout(
+    mut command: Command,
+    timeout_secs: u64,
+) -> Result<(i32, String), String> {
     use std::process::Stdio;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|e| e.to_string())?;
@@ -124,7 +127,13 @@ fn parse_proc_route() -> (String, String) {
 fn windows_default_route() -> (String, String) {
     let script = "Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | Select-Object -First 1 | ForEach-Object { \"$($_.InterfaceAlias)|$($_.NextHop)\" }";
     let (code, out) = run(
-        &["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        &[
+            "powershell",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            script,
+        ],
         6,
     );
     if code == 0 {
@@ -198,7 +207,13 @@ fn windows_iface_ip(iface: &str) -> String {
         "(Get-NetIPAddress -InterfaceAlias '{escaped}' -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {{ $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' }} | Select-Object -First 1).IPAddress"
     );
     let (code, out) = run(
-        &["powershell", "-NoProfile", "-NonInteractive", "-Command", &script],
+        &[
+            "powershell",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &script,
+        ],
         6,
     );
     if code == 0 {
@@ -312,7 +327,11 @@ fn clean(value: &str) -> String {
 
 const ECHO_SOURCES: &[(&str, &str, &str)] = &[
     ("icanhazip", "https://icanhazip.com", "plain"),
-    ("cloudflare", "https://www.cloudflare.com/cdn-cgi/trace", "trace"),
+    (
+        "cloudflare",
+        "https://www.cloudflare.com/cdn-cgi/trace",
+        "trace",
+    ),
     ("aws", "https://checkip.amazonaws.com", "plain"),
     ("myip.wtf", "https://myip.wtf/text", "plain"),
     ("ipify", "https://api.ipify.org", "plain"),
@@ -350,7 +369,14 @@ fn fetch(url: &str, kind: &str, timeout: u64) -> String {
 
 fn dns_echo(name: &str, server: &str) -> String {
     let (code, out) = run(
-        &["dig", "+short", "+time=1", "+tries=1", name, &format!("@{server}")],
+        &[
+            "dig",
+            "+short",
+            "+time=1",
+            "+tries=1",
+            name,
+            &format!("@{server}"),
+        ],
         2,
     );
     if code != 0 {
@@ -367,13 +393,26 @@ fn dns_echo(name: &str, server: &str) -> String {
 
 /// Majority vote over independent witnesses, queried in parallel so a blocked
 /// or slow source cannot stall the whole lookup.
-pub fn public_address(_iface: &str, timeout: u64) -> PublicAddress {
+pub fn public_address(iface: &str, timeout: u64) -> PublicAddress {
+    public_address_with_cache(iface, timeout, false)
+}
+
+/// Same as [`public_address`], but bypasses the short cache. Used by the
+/// explicit Refresh button after the user turns a VPN off or changes network.
+pub fn public_address_forced(iface: &str, timeout: u64) -> PublicAddress {
+    public_address_with_cache(iface, timeout, true)
+}
+
+fn public_address_with_cache(iface: &str, timeout: u64, force: bool) -> PublicAddress {
+    let _ = iface;
     use std::sync::Mutex;
     static CACHE: Mutex<Option<(f64, PublicAddress)>> = Mutex::new(None);
-    if let Ok(guard) = CACHE.lock() {
-        if let Some((at, cached)) = guard.as_ref() {
-            if now() - *at < 20.0 {
-                return cached.clone();
+    if !force {
+        if let Ok(guard) = CACHE.lock() {
+            if let Some((at, cached)) = guard.as_ref() {
+                if now() - *at < 20.0 {
+                    return cached.clone();
+                }
             }
         }
     }
@@ -443,6 +482,110 @@ pub fn now() -> f64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VpnStatus {
+    pub active: bool,
+    pub interfaces: Vec<String>,
+    pub default_iface: String,
+    pub default_via_vpn: bool,
+}
+
+fn looks_like_vpn_iface(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    const PREFIXES: &[&str] = &[
+        "tun",
+        "tap",
+        "utun",
+        "wg",
+        "ppp",
+        "ipsec",
+        "vpn",
+        "tailscale",
+        "zt",
+        "nordlynx",
+        "proton",
+        "mullvad",
+        "warp",
+        "sing-box",
+        "clash",
+        "mihomo",
+        "openvpn",
+        "wireguard",
+        "amnezia",
+        "outline",
+        "shadowsocks",
+        "v2ray",
+        "xray",
+        "torguard",
+        "pia",
+    ];
+    PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
+}
+
+/// Detect VPN/TUN interfaces that can hide the real public IP or break
+/// incoming WireGuard traffic. `own_iface` is Dirin's own tunnel and is ignored.
+pub fn vpn_status(own_iface: &str) -> VpnStatus {
+    let (default_iface, _) = default_route();
+    let own = own_iface.to_lowercase();
+    let mut found: Vec<String> = Vec::new();
+    if cfg!(windows) {
+        let script = "Get-NetAdapter -IncludeHidden | Where-Object { $_.Status -eq 'Up' -and ($_.Name -match 'VPN|WireGuard|TAP|TUN|OpenVPN|NordLynx|Proton|Tailscale|WARP|Mullvad|Amnezia|Outline' -or $_.InterfaceDescription -match 'VPN|WireGuard|TAP|TUN|OpenVPN|NordLynx|Proton|Tailscale|WARP|Mullvad|Amnezia|Outline') } | ForEach-Object { $_.Name }";
+        let (code, out) = run(
+            &[
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script,
+            ],
+            6,
+        );
+        if code == 0 {
+            for line in out.lines() {
+                let name = line.trim();
+                if !name.is_empty() && name.to_lowercase() != own {
+                    found.push(name.to_string());
+                }
+            }
+        }
+    } else {
+        if let Ok(entries) = fs::read_dir("/sys/class/net") {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name == "lo" || name.to_lowercase() == own {
+                    continue;
+                }
+                if looks_like_vpn_iface(&name) {
+                    found.push(name);
+                }
+            }
+        }
+        let (code, out) = run(&["wg", "show", "interfaces"], 4);
+        if code == 0 {
+            for name in out.split_whitespace() {
+                if name.to_lowercase() != own && !found.iter().any(|f| f == name) {
+                    found.push(name.to_string());
+                }
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    let default_via_vpn = !default_iface.is_empty()
+        && default_iface.to_lowercase() != own
+        && (looks_like_vpn_iface(&default_iface)
+            || found.iter().any(|f| f.eq_ignore_ascii_case(&default_iface)));
+    if default_via_vpn && !found.iter().any(|f| f == &default_iface) {
+        found.push(default_iface.clone());
+    }
+    VpnStatus {
+        active: !found.is_empty() || default_via_vpn,
+        interfaces: found,
+        default_iface,
+        default_via_vpn,
+    }
 }
 
 pub fn is_private_wan(ip: &str) -> bool {

@@ -114,9 +114,9 @@ fn valid_peer_name(raw: &str) -> bool {
         return true;
     }
     name.chars().count() <= 64
-        && !name.chars().any(|c| {
-            c.is_control() || matches!(c, '[' | ']' | '#' | '=' | '/' | '\\')
-        })
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '[' | ']' | '#' | '=' | '/' | '\\'))
 }
 
 fn valid_peer_ip(raw: &str) -> Option<String> {
@@ -140,11 +140,14 @@ pub fn desired_config(plan: &Plan) -> Result<String, String> {
     for peer in &plan.peers {
         let name = peer.name.trim();
         if !valid_peer_name(name) {
-            return Err(format!("peer name refused: {}", &name.chars().take(32).collect::<String>()));
+            return Err(format!(
+                "peer name refused: {}",
+                &name.chars().take(32).collect::<String>()
+            ));
         }
         let name = if name.is_empty() { "peer" } else { name };
-        let ip = valid_peer_ip(&peer.ip)
-            .ok_or_else(|| format!("peer address refused: {}", peer.ip))?;
+        let ip =
+            valid_peer_ip(&peer.ip).ok_or_else(|| format!("peer address refused: {}", peer.ip))?;
         lines.push(String::new());
         lines.push("[Peer]".to_string());
         lines.push(format!("# {name} ({ip})"));
@@ -170,9 +173,11 @@ pub fn normalise(text: &str) -> String {
             continue;
         }
         if let Some((key, value)) = line.split_once('=') {
-            out.entry(section.clone())
-                .or_default()
-                .insert(format!("{}={}", key.trim().to_lowercase(), value.trim()));
+            out.entry(section.clone()).or_default().insert(format!(
+                "{}={}",
+                key.trim().to_lowercase(),
+                value.trim()
+            ));
         }
     }
     serde_json::to_string(&out).unwrap_or_default()
@@ -301,8 +306,13 @@ fn firewall_manager_uncached() -> String {
             String::new()
         };
     }
-    if has_command("firewall-cmd") && run_cmd(&["firewall-cmd", "--state"], 15).0 == 0 {
-        return "firewalld".into();
+    if has_command("firewall-cmd") {
+        let running = std::path::Path::new("/run/firewalld").exists()
+            || run_cmd(&["pgrep", "-x", "firewalld"], 2).0 == 0
+            || run_cmd(&["systemctl", "is-active", "--quiet", "firewalld"], 2).0 == 0;
+        if running {
+            return "firewalld".into();
+        }
     }
     if has_command("ufw") {
         let (rc, out) = run_cmd(&["ufw", "status"], 15);
@@ -369,16 +379,16 @@ fn firewall_state(plan: &Plan) -> (String, bool, bool) {
             15,
         )
         .0 == 0;
-        let forwarded = run_cmd(
-            &["firewall-cmd", "--zone=dirin", "--query-forward"],
-            15,
-        )
-        .0 == 0;
+        let forwarded = run_cmd(&["firewall-cmd", "--zone=dirin", "--query-forward"], 15).0 == 0;
         return (manager, ttl, forwarded);
     }
     if manager == "ufw" {
         let (_, out) = run_cmd(&["ufw", "status"], 15);
-        return (manager, out.contains(&format!("{port}/udp")) && out.contains("ALLOW"), false);
+        return (
+            manager,
+            out.contains(&format!("{port}/udp")) && out.contains("ALLOW"),
+            false,
+        );
     }
     if manager == "nftables" {
         let (rc, out) = run_cmd(&["nft", "list", "chains"], 15);
@@ -444,13 +454,15 @@ pub fn probe(plan: &Plan) -> Probe {
         result.interface_running = result.service_active;
     } else {
         if has_command("systemctl") {
-            result.service_enabled =
-                run_cmd(&["systemctl", "is-enabled", &format!("wg-quick@{iface}")], 8).0 == 0;
+            result.service_enabled = run_cmd(
+                &["systemctl", "is-enabled", &format!("wg-quick@{iface}")],
+                8,
+            )
+            .0 == 0;
             result.service_active =
                 run_cmd(&["systemctl", "is-active", &format!("wg-quick@{iface}")], 8).0 == 0;
         }
-        result.interface_running =
-            run_cmd(&["ip", "link", "show", "dev", iface], 8).0 == 0;
+        result.interface_running = run_cmd(&["ip", "link", "show", "dev", iface], 8).0 == 0;
         let (rc, out) = run_cmd(&["sysctl", "-n", "net.ipv4.ip_forward"], 15);
         result.ip_forward = rc == 0 && out.trim() == "1";
     }
@@ -511,7 +523,12 @@ fn user_home(user: &str) -> String {
 
 fn write_watcher(plan: &Plan) -> Step {
     if cfg!(windows) {
-        return Step::new("watcher", true, "Background watcher is part of the app on Windows", false);
+        return Step::new(
+            "watcher",
+            true,
+            "Background watcher is part of the app on Windows",
+            false,
+        );
     }
     let unit_dir = Path::new("/etc/systemd/system");
     let _ = fs::create_dir_all(unit_dir);
@@ -566,23 +583,43 @@ fn write_watcher(plan: &Plan) -> Step {
 
 fn firewalld_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) -> bool {
     let mut changed = false;
-    let zone_exists =
-        run_cmd(&["firewall-cmd", "--permanent", "--zone=dirin", "--list-all"], 20).0 == 0;
+    let zone_exists = run_cmd(
+        &["firewall-cmd", "--permanent", "--zone=dirin", "--list-all"],
+        20,
+    )
+    .0 == 0;
     if !zone_exists {
         let _ = run_cmd(
-            &["firewall-cmd", "--permanent", "--new-zone=dirin", "--set-target=default"],
+            &[
+                "firewall-cmd",
+                "--permanent",
+                "--new-zone=dirin",
+                "--set-target=default",
+            ],
             20,
         );
         changed = true;
     }
     if run_cmd(
-        &["firewall-cmd", "--permanent", "--zone=dirin", "--query-interface", iface],
+        &[
+            "firewall-cmd",
+            "--permanent",
+            "--zone=dirin",
+            "--query-interface",
+            iface,
+        ],
         20,
     )
     .0 != 0
     {
         let _ = run_cmd(
-            &["firewall-cmd", "--permanent", "--zone=dirin", "--add-interface", iface],
+            &[
+                "firewall-cmd",
+                "--permanent",
+                "--zone=dirin",
+                "--add-interface",
+                iface,
+            ],
             20,
         );
         changed = true;
@@ -590,26 +627,50 @@ fn firewalld_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) ->
     // Older builds opened web ports in the tunnel zone; make sure they are gone.
     for stale in ["80/tcp", "443/tcp"] {
         if run_cmd(
-            &["firewall-cmd", "--permanent", "--zone=dirin", "--query-port", stale],
+            &[
+                "firewall-cmd",
+                "--permanent",
+                "--zone=dirin",
+                "--query-port",
+                stale,
+            ],
             20,
         )
         .0 == 0
         {
             let _ = run_cmd(
-                &["firewall-cmd", "--permanent", "--zone=dirin", "--remove-port", stale],
+                &[
+                    "firewall-cmd",
+                    "--permanent",
+                    "--zone=dirin",
+                    "--remove-port",
+                    stale,
+                ],
                 20,
             );
             changed = true;
         }
     }
     let already = run_cmd(
-        &["firewall-cmd", "--permanent", "--zone=public", "--query-port", &format!("{port}/udp")],
+        &[
+            "firewall-cmd",
+            "--permanent",
+            "--zone=public",
+            "--query-port",
+            &format!("{port}/udp"),
+        ],
         20,
     )
     .0 == 0;
     if !already {
         let rc = run_cmd(
-            &["firewall-cmd", "--permanent", "--zone=public", "--add-port", &format!("{port}/udp")],
+            &[
+                "firewall-cmd",
+                "--permanent",
+                "--zone=public",
+                "--add-port",
+                &format!("{port}/udp"),
+            ],
             20,
         )
         .0 == 0;
@@ -712,25 +773,45 @@ fn firewalld_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) ->
     }
     if plan.route_all || plan.share_lan {
         if run_cmd(
-            &["firewall-cmd", "--permanent", "--zone=dirin", "--query-forward"],
+            &[
+                "firewall-cmd",
+                "--permanent",
+                "--zone=dirin",
+                "--query-forward",
+            ],
             20,
         )
         .0 != 0
         {
             let _ = run_cmd(
-                &["firewall-cmd", "--permanent", "--zone=dirin", "--add-forward"],
+                &[
+                    "firewall-cmd",
+                    "--permanent",
+                    "--zone=dirin",
+                    "--add-forward",
+                ],
                 20,
             );
             changed = true;
         }
         let has_masq = run_cmd(
-            &["firewall-cmd", "--permanent", "--zone=public", "--query-masquerade"],
+            &[
+                "firewall-cmd",
+                "--permanent",
+                "--zone=public",
+                "--query-masquerade",
+            ],
             20,
         )
         .0 == 0;
         if !has_masq {
             let _ = run_cmd(
-                &["firewall-cmd", "--permanent", "--zone=public", "--add-masquerade"],
+                &[
+                    "firewall-cmd",
+                    "--permanent",
+                    "--zone=public",
+                    "--add-masquerade",
+                ],
                 20,
             );
             changed = true;
@@ -738,7 +819,12 @@ fn firewalld_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) ->
     }
     if plan.route_all {
         let target = run_cmd(
-            &["firewall-cmd", "--permanent", "--zone=dirin", "--get-target"],
+            &[
+                "firewall-cmd",
+                "--permanent",
+                "--zone=dirin",
+                "--get-target",
+            ],
             20,
         )
         .1
@@ -746,7 +832,12 @@ fn firewalld_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) ->
         .to_string();
         if target != "ACCEPT" {
             let _ = run_cmd(
-                &["firewall-cmd", "--permanent", "--zone=dirin", "--set-target=ACCEPT"],
+                &[
+                    "firewall-cmd",
+                    "--permanent",
+                    "--zone=dirin",
+                    "--set-target=ACCEPT",
+                ],
                 20,
             );
             changed = true;
@@ -783,14 +874,38 @@ fn ufw_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) {
         ));
     }
     if plan.messenger {
-        let rule = format!("allow in on {iface} to any port {} proto tcp", plan.messenger_port);
+        let rule = format!(
+            "allow in on {iface} to any port {} proto tcp",
+            plan.messenger_port
+        );
         let exists = out.contains(&format!("{} / tcp", plan.messenger_port))
             || out.contains(&format!("{}/tcp", plan.messenger_port));
         if !exists {
-            let rc = run_cmd(&["ufw", "allow", "in", "on", iface, "to", "any", "port", &plan.messenger_port.to_string(), "proto", "tcp"], 30).0 == 0;
+            let rc = run_cmd(
+                &[
+                    "ufw",
+                    "allow",
+                    "in",
+                    "on",
+                    iface,
+                    "to",
+                    "any",
+                    "port",
+                    &plan.messenger_port.to_string(),
+                    "proto",
+                    "tcp",
+                ],
+                30,
+            )
+            .0 == 0;
             steps.push(Step::new("messenger", rc, rule, rc));
         } else {
-            steps.push(Step::new("messenger", true, format!("tcp/{} was already open on {iface}", plan.messenger_port), false));
+            steps.push(Step::new(
+                "messenger",
+                true,
+                format!("tcp/{} was already open on {iface}", plan.messenger_port),
+                false,
+            ));
         }
     }
     if plan.share_lan || plan.route_all {
@@ -815,7 +930,17 @@ fn iptables_delete(port: &str, iface: &str, messenger_port: &str) {
     {}
     while run_cmd(
         &[
-            "iptables", "-D", "INPUT", "-i", iface, "-p", "tcp", "--dport", messenger_port, "-j", "ACCEPT",
+            "iptables",
+            "-D",
+            "INPUT",
+            "-i",
+            iface,
+            "-p",
+            "tcp",
+            "--dport",
+            messenger_port,
+            "-j",
+            "ACCEPT",
         ],
         20,
     )
@@ -888,8 +1013,17 @@ fn iptables_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) {
     if plan.messenger {
         let exists = run_cmd(
             &[
-                "iptables", "-C", "INPUT", "-i", iface, "-p", "tcp", "--dport",
-                &plan.messenger_port.to_string(), "-j", "ACCEPT",
+                "iptables",
+                "-C",
+                "INPUT",
+                "-i",
+                iface,
+                "-p",
+                "tcp",
+                "--dport",
+                &plan.messenger_port.to_string(),
+                "-j",
+                "ACCEPT",
             ],
             20,
         )
@@ -897,8 +1031,17 @@ fn iptables_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) {
         if !exists {
             let rc = run_cmd(
                 &[
-                    "iptables", "-A", "INPUT", "-i", iface, "-p", "tcp", "--dport",
-                    &plan.messenger_port.to_string(), "-j", "ACCEPT",
+                    "iptables",
+                    "-A",
+                    "INPUT",
+                    "-i",
+                    iface,
+                    "-p",
+                    "tcp",
+                    "--dport",
+                    &plan.messenger_port.to_string(),
+                    "-j",
+                    "ACCEPT",
                 ],
                 20,
             )
@@ -920,8 +1063,16 @@ fn iptables_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) {
         }
     }
     if plan.share_lan || plan.route_all {
-        if run_cmd(&["iptables", "-C", "FORWARD", "-i", iface, "-j", "ACCEPT"], 20).0 != 0 {
-            let _ = run_cmd(&["iptables", "-A", "FORWARD", "-i", iface, "-j", "ACCEPT"], 20);
+        if run_cmd(
+            &["iptables", "-C", "FORWARD", "-i", iface, "-j", "ACCEPT"],
+            20,
+        )
+        .0 != 0
+        {
+            let _ = run_cmd(
+                &["iptables", "-A", "FORWARD", "-i", iface, "-j", "ACCEPT"],
+                20,
+            );
             changed = true;
         }
         if run_cmd(
@@ -1034,7 +1185,14 @@ fn nft_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) {
         if changed {
             format!("udp/{port} opened in zone public")
         } else {
-            out.trim().chars().rev().take(200).collect::<String>().chars().rev().collect()
+            out.trim()
+                .chars()
+                .rev()
+                .take(200)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect()
         },
         changed,
     ));
@@ -1070,14 +1228,26 @@ fn windows_fix(plan: &Plan, iface: &str, steps: &mut Vec<Step>) -> bool {
     steps.push(Step::new(
         "config",
         true,
-        format!("{} {}", conf.display(), if changed { "updated" } else { "unchanged" }),
+        format!(
+            "{} {}",
+            conf.display(),
+            if changed { "updated" } else { "unchanged" }
+        ),
         changed,
     ));
     if plan.share_lan || plan.route_all {
         let _ = run_cmd(
             &[
-                "reg", "add", "HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters",
-                "/v", "IPEnableRouter", "/t", "REG_DWORD", "/d", "1", "/f",
+                "reg",
+                "add",
+                "HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters",
+                "/v",
+                "IPEnableRouter",
+                "/t",
+                "REG_DWORD",
+                "/d",
+                "1",
+                "/f",
             ],
             15,
         );
@@ -1085,25 +1255,49 @@ fn windows_fix(plan: &Plan, iface: &str, steps: &mut Vec<Step>) -> bool {
     let rule_name = format!("Dirin tunnel UDP {}", plan.port);
     let _ = run_cmd(
         &[
-            "netsh", "advfirewall", "firewall", "delete", "rule", &format!("name={rule_name}"),
+            "netsh",
+            "advfirewall",
+            "firewall",
+            "delete",
+            "rule",
+            &format!("name={rule_name}"),
         ],
         15,
     );
     let rc = run_cmd(
         &[
-            "netsh", "advfirewall", "firewall", "add", "rule",
+            "netsh",
+            "advfirewall",
+            "firewall",
+            "add",
+            "rule",
             &format!("name={rule_name}"),
-            "dir=in", "action=allow", "protocol=UDP", &format!("localport={}", plan.port),
+            "dir=in",
+            "action=allow",
+            "protocol=UDP",
+            &format!("localport={}", plan.port),
         ],
         15,
     )
     .0 == 0;
     changed |= rc;
-    steps.push(Step::new("firewall", rc, "Windows firewall rule for the tunnel UDP port", rc));
+    steps.push(Step::new(
+        "firewall",
+        rc,
+        "Windows firewall rule for the tunnel UDP port",
+        rc,
+    ));
     if plan.messenger {
         let msg_name = format!("Dirin messenger TCP {}", plan.messenger_port);
         let _ = run_cmd(
-            &["netsh", "advfirewall", "firewall", "delete", "rule", &format!("name={msg_name}")],
+            &[
+                "netsh",
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
+                &format!("name={msg_name}"),
+            ],
             15,
         );
         let mut cmd = vec![
@@ -1124,24 +1318,51 @@ fn windows_fix(plan: &Plan, iface: &str, steps: &mut Vec<Step>) -> bool {
         let refs: Vec<&str> = cmd.iter().map(|s| s.as_str()).collect();
         let ok = run_cmd(&refs, 15).0 == 0;
         changed |= ok;
-        steps.push(Step::new("messenger", ok, format!("Windows firewall rule for TCP {}", plan.messenger_port), ok));
+        steps.push(Step::new(
+            "messenger",
+            ok,
+            format!("Windows firewall rule for TCP {}", plan.messenger_port),
+            ok,
+        ));
     }
     if plan.share_lan || plan.route_all {
         let fwd_name = "Dirin tunnel forward";
         let _ = run_cmd(
-            &["netsh", "advfirewall", "firewall", "delete", "rule", &format!("name={fwd_name}")],
+            &[
+                "netsh",
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
+                &format!("name={fwd_name}"),
+            ],
             15,
         );
         let _ = run_cmd(
             &[
-                "netsh", "advfirewall", "firewall", "add", "rule",
-                &format!("name={fwd_name}"), "dir=in", "action=allow", "protocol=any",
+                "netsh",
+                "advfirewall",
+                "firewall",
+                "add",
+                "rule",
+                &format!("name={fwd_name}"),
+                "dir=in",
+                "action=allow",
+                "protocol=any",
                 &format!("remoteip={}", plan.host_cidr),
             ],
             15,
         );
         let _ = run_cmd(
-            &["netsh", "interface", "ipv4", "set", "interface", iface, "forwarding=enabled"],
+            &[
+                "netsh",
+                "interface",
+                "ipv4",
+                "set",
+                "interface",
+                iface,
+                "forwarding=enabled",
+            ],
             15,
         );
         steps.push(Step::new(
@@ -1226,7 +1447,11 @@ pub fn fix(plan: &Plan) -> Vec<Step> {
     steps.push(Step::new(
         "config",
         true,
-        format!("{} {}", config.display(), if changed { "updated" } else { "unchanged" }),
+        format!(
+            "{} {}",
+            config.display(),
+            if changed { "updated" } else { "unchanged" }
+        ),
         changed,
     ));
 
@@ -1241,9 +1466,19 @@ pub fn fix(plan: &Plan) -> Vec<Step> {
             "# Dirin: route traffic between the tunnel and the LAN\nnet.ipv4.ip_forward = 1\n",
         );
         let _ = run_cmd(&["sysctl", "-p", "/etc/sysctl.d/99-dirin.conf"], 30);
-        steps.push(Step::new("forwarding", true, "net.ipv4.ip_forward = 1 (saved)", true));
+        steps.push(Step::new(
+            "forwarding",
+            true,
+            "net.ipv4.ip_forward = 1 (saved)",
+            true,
+        ));
     } else {
-        steps.push(Step::new("forwarding", true, "ip forwarding is already on", false));
+        steps.push(Step::new(
+            "forwarding",
+            true,
+            "ip forwarding is already on",
+            false,
+        ));
     }
 
     let manager = firewall_manager();
@@ -1298,7 +1533,12 @@ pub fn fix(plan: &Plan) -> Vec<Step> {
             true,
         ));
     } else {
-        steps.push(Step::new("tunnel", true, "The tunnel was already up", false));
+        steps.push(Step::new(
+            "tunnel",
+            true,
+            "The tunnel was already up",
+            false,
+        ));
     }
 
     steps.push(write_watcher(plan));
@@ -1316,30 +1556,47 @@ pub fn stop(plan: &Plan) -> Vec<Step> {
     if cfg!(windows) {
         let service = format!("WireGuardTunnel${iface}");
         let _ = run_cmd(&["sc", "stop", &service], 60);
-        let _ = run_cmd(
-            &["sc", "delete", &service],
-            30,
-        );
+        let _ = run_cmd(&["sc", "delete", &service], 30);
         let _ = run_cmd(
             &[
-                "netsh", "advfirewall", "firewall", "delete", "rule",
+                "netsh",
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
                 &format!("name=Dirin tunnel UDP {port}"),
             ],
             15,
         );
         let _ = run_cmd(
-            &["netsh", "advfirewall", "firewall", "delete", "rule", "name=Dirin tunnel forward"],
+            &[
+                "netsh",
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
+                "name=Dirin tunnel forward",
+            ],
             15,
         );
         let _ = run_cmd(
             &[
-                "netsh", "advfirewall", "firewall", "delete", "rule",
+                "netsh",
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
                 &format!("name=Dirin messenger TCP {}", plan.messenger_port),
             ],
             15,
         );
         steps.push(Step::new("tunnel", true, "Hosting is off", true));
-        steps.push(Step::new("firewall", true, "The port was closed again", true));
+        steps.push(Step::new(
+            "firewall",
+            true,
+            "The port was closed again",
+            true,
+        ));
         return steps;
     }
     let service = format!("wg-quick@{iface}");
@@ -1361,32 +1618,68 @@ pub fn stop(plan: &Plan) -> Vec<Step> {
     match firewall_manager().as_str() {
         "firewalld" => {
             let _ = run_cmd(
-                &["firewall-cmd", "--permanent", "--zone=public", "--remove-port", &format!("{port}/udp")],
+                &[
+                    "firewall-cmd",
+                    "--permanent",
+                    "--zone=public",
+                    "--remove-port",
+                    &format!("{port}/udp"),
+                ],
                 20,
             );
             let _ = run_cmd(&["firewall-cmd", "--permanent", "--delete-zone=dirin"], 20);
             let _ = run_cmd(&["firewall-cmd", "--reload"], 30);
-            steps.push(Step::new("firewall", true, "The port was closed again", true));
+            steps.push(Step::new(
+                "firewall",
+                true,
+                "The port was closed again",
+                true,
+            ));
         }
         "ufw" => {
             let _ = run_cmd(&["ufw", "delete", "allow", &format!("{port}/udp")], 20);
             let _ = run_cmd(
                 &[
-                    "ufw", "delete", "allow", "in", "on", iface, "to", "any", "port",
-                    &plan.messenger_port.to_string(), "proto", "tcp",
+                    "ufw",
+                    "delete",
+                    "allow",
+                    "in",
+                    "on",
+                    iface,
+                    "to",
+                    "any",
+                    "port",
+                    &plan.messenger_port.to_string(),
+                    "proto",
+                    "tcp",
                 ],
                 20,
             );
             let _ = run_cmd(&["ufw", "route", "delete", "allow", "in", "on", iface], 20);
-            steps.push(Step::new("firewall", true, "The port was closed again", true));
+            steps.push(Step::new(
+                "firewall",
+                true,
+                "The port was closed again",
+                true,
+            ));
         }
         "iptables" => {
             iptables_delete(&port, iface, &plan.messenger_port.to_string());
-            steps.push(Step::new("firewall", true, "The port was closed again", true));
+            steps.push(Step::new(
+                "firewall",
+                true,
+                "The port was closed again",
+                true,
+            ));
         }
         "nftables" => {
             let _ = run_cmd(&["nft", "delete", "table", "inet", "dirin"], 20);
-            steps.push(Step::new("firewall", true, "The port was closed again", true));
+            steps.push(Step::new(
+                "firewall",
+                true,
+                "The port was closed again",
+                true,
+            ));
         }
         _ => steps.push(Step::new(
             "firewall",
@@ -1403,7 +1696,10 @@ pub fn planned_rules(plan: &Plan) -> Vec<String> {
     let port = plan.port.to_string();
     let mut rules = vec![format!("allow udp/{port} inbound")];
     if plan.messenger {
-        rules.push(format!("allow tcp/{}/tcp on the tunnel interface", plan.messenger_port));
+        rules.push(format!(
+            "allow tcp/{}/tcp on the tunnel interface",
+            plan.messenger_port
+        ));
     }
     if plan.share_lan {
         rules.push(format!("forward tunnel peers to {}", plan.lan_cidr));
@@ -1420,7 +1716,6 @@ pub fn log(message: &str) {
     netinfo::log(message);
 }
 
-
 /// Allow the guest messenger listener through the local firewall. Only the
 /// messenger TCP port on the tunnel interface is opened.
 pub fn guest_open(iface: &str, messenger_port: u16, subnet: &str) {
@@ -1431,7 +1726,14 @@ pub fn guest_open(iface: &str, messenger_port: u16, subnet: &str) {
     if cfg!(windows) {
         let name = format!("Dirin guest messenger TCP {messenger_port}");
         let _ = run_cmd(
-            &["netsh", "advfirewall", "firewall", "delete", "rule", &format!("name={name}")],
+            &[
+                "netsh",
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
+                &format!("name={name}"),
+            ],
             15,
         );
         let mut cmd = vec![
@@ -1456,34 +1758,59 @@ pub fn guest_open(iface: &str, messenger_port: u16, subnet: &str) {
     match firewall_manager().as_str() {
         "firewalld" => {
             let _ = run_cmd(
-                &["firewall-cmd", "--permanent", "--new-zone=dirin-guest", "--set-target=default"],
+                &[
+                    "firewall-cmd",
+                    "--permanent",
+                    "--new-zone=dirin-guest",
+                    "--set-target=default",
+                ],
                 20,
             );
             let _ = run_cmd(
-                &["firewall-cmd", "--permanent", "--zone=dirin-guest", "--add-interface", iface],
+                &[
+                    "firewall-cmd",
+                    "--permanent",
+                    "--zone=dirin-guest",
+                    "--add-interface",
+                    iface,
+                ],
                 20,
             );
             let _ = run_cmd(
-                &["firewall-cmd", "--permanent", "--zone=dirin-guest", "--add-port", &format!("{port}/tcp")],
+                &[
+                    "firewall-cmd",
+                    "--permanent",
+                    "--zone=dirin-guest",
+                    "--add-port",
+                    &format!("{port}/tcp"),
+                ],
                 20,
             );
             let _ = run_cmd(&["firewall-cmd", "--reload"], 30);
         }
         "ufw" => {
             let _ = run_cmd(
-                &["ufw", "allow", "in", "on", iface, "to", "any", "port", &port, "proto", "tcp"],
+                &[
+                    "ufw", "allow", "in", "on", iface, "to", "any", "port", &port, "proto", "tcp",
+                ],
                 30,
             );
         }
         "iptables" => {
             let exists = run_cmd(
-                &["iptables", "-C", "INPUT", "-i", iface, "-p", "tcp", "--dport", &port, "-j", "ACCEPT"],
+                &[
+                    "iptables", "-C", "INPUT", "-i", iface, "-p", "tcp", "--dport", &port, "-j",
+                    "ACCEPT",
+                ],
                 20,
             )
             .0 == 0;
             if !exists {
                 let _ = run_cmd(
-                    &["iptables", "-A", "INPUT", "-i", iface, "-p", "tcp", "--dport", &port, "-j", "ACCEPT"],
+                    &[
+                        "iptables", "-A", "INPUT", "-i", iface, "-p", "tcp", "--dport", &port,
+                        "-j", "ACCEPT",
+                    ],
                     20,
                 );
             }
@@ -1508,7 +1835,11 @@ pub fn guest_close(iface: &str, messenger_port: u16) {
     if cfg!(windows) {
         let _ = run_cmd(
             &[
-                "netsh", "advfirewall", "firewall", "delete", "rule",
+                "netsh",
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
                 &format!("name=Dirin guest messenger TCP {messenger_port}"),
             ],
             15,
@@ -1518,21 +1849,36 @@ pub fn guest_close(iface: &str, messenger_port: u16) {
     match firewall_manager().as_str() {
         "firewalld" => {
             let _ = run_cmd(
-                &["firewall-cmd", "--permanent", "--zone=dirin-guest", "--remove-interface", iface],
+                &[
+                    "firewall-cmd",
+                    "--permanent",
+                    "--zone=dirin-guest",
+                    "--remove-interface",
+                    iface,
+                ],
                 20,
             );
-            let _ = run_cmd(&["firewall-cmd", "--permanent", "--delete-zone=dirin-guest"], 20);
+            let _ = run_cmd(
+                &["firewall-cmd", "--permanent", "--delete-zone=dirin-guest"],
+                20,
+            );
             let _ = run_cmd(&["firewall-cmd", "--reload"], 30);
         }
         "ufw" => {
             let _ = run_cmd(
-                &["ufw", "delete", "allow", "in", "on", iface, "to", "any", "port", &port, "proto", "tcp"],
+                &[
+                    "ufw", "delete", "allow", "in", "on", iface, "to", "any", "port", &port,
+                    "proto", "tcp",
+                ],
                 30,
             );
         }
         "iptables" => {
             while run_cmd(
-                &["iptables", "-D", "INPUT", "-i", iface, "-p", "tcp", "--dport", &port, "-j", "ACCEPT"],
+                &[
+                    "iptables", "-D", "INPUT", "-i", iface, "-p", "tcp", "--dport", &port, "-j",
+                    "ACCEPT",
+                ],
                 20,
             )
             .0 == 0

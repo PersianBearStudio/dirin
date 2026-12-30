@@ -1,615 +1,2472 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::fs;
+mod i18n;
+mod icons;
+mod theme;
+mod views;
+
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
-use serde_json::{json, Value};
-use tauri::{Emitter, Manager};
+use iced::widget::{image, text_editor};
+use iced::{Subscription, Task};
 
-use dirin_core::diagnose::{self, PortInfo};
+use dirin_core::diagnose::{self, Check, PortInfo};
 use dirin_core::engine;
 use dirin_core::guest::{self, GuestProfile, GUEST_IFACE};
-use dirin_core::hostops;
-use dirin_core::messenger::{self, Messenger, MessengerEvent};
+use dirin_core::hostops::{self, Probe};
+use dirin_core::messenger::{self, ChatMessage, Contact, Messenger, MessengerEvent};
+use dirin_core::netinfo;
 use dirin_core::router;
 use dirin_core::settings::{self, Settings};
 use dirin_core::state::State;
 use dirin_core::{
-    netinfo, paths, APP_NAME, APP_TAGLINE_FA, LICENSE_NAME, ORG_GITHUB_URL, ORG_NAME,
-    ORG_WEBSITE_URL, REPO_URL, VERSION,
+    paths, APP_NAME, LICENSE_NAME, ORG_GITHUB_URL, ORG_NAME, ORG_WEBSITE_URL, REPO_URL, VERSION,
 };
 
-struct AppState {
-    messenger: Mutex<Option<Arc<Messenger>>>,
-    port_info: Mutex<PortInfo>,
-    root_probe: Mutex<Option<Value>>,
-    root_error: Mutex<String>,
+use i18n::{t, tr_core, Lang};
+use theme::ThemeMode;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Dashboard,
+    Host,
+    Join,
+    People,
+    Messenger,
+    Diagnostics,
+    Settings,
+    About,
 }
 
-impl Default for AppState {
-    fn default() -> Self {
-        AppState {
-            messenger: Mutex::new(None),
-            port_info: Mutex::new(PortInfo::default()),
-            root_probe: Mutex::new(None),
-            root_error: Mutex::new(String::new()),
+impl Page {
+    pub const ALL: [Page; 8] = [
+        Page::Dashboard,
+        Page::Host,
+        Page::Join,
+        Page::People,
+        Page::Messenger,
+        Page::Diagnostics,
+        Page::Settings,
+        Page::About,
+    ];
+
+    pub fn title(self, lang: Lang) -> String {
+        match self {
+            Page::Dashboard => t(lang, "Dashboard", "داشبورد"),
+            Page::Host => t(lang, "Hosting", "میزبانی"),
+            Page::Join => t(lang, "Connect", "اتصال"),
+            Page::People => t(lang, "People", "افراد"),
+            Page::Messenger => t(lang, "Messenger", "پیام‌رسان"),
+            Page::Diagnostics => t(lang, "Diagnostics", "عیب‌یابی"),
+            Page::Settings => t(lang, "Settings", "تنظیمات"),
+            Page::About => t(lang, "About", "درباره"),
+        }
+    }
+
+    pub fn subtitle(self, lang: Lang) -> String {
+        match self {
+            Page::Dashboard => t(
+                lang,
+                "Your private network at a glance",
+                "شبکهٔ خصوصی‌ات در یک نگاه",
+            ),
+            Page::Host => t(
+                lang,
+                "Turn this computer into the host and invite people",
+                "این کامپیوتر را میزبان کن و دیگران را دعوت کن",
+            ),
+            Page::Join => t(
+                lang,
+                "Join a host with a code or a config file",
+                "با یک کد یا فایل کانفیگ به میزبان وصل شو",
+            ),
+            Page::People => t(
+                lang,
+                "The devices and people that can connect to you",
+                "دستگاه‌ها و افرادی که می‌توانند به تو وصل شوند",
+            ),
+            Page::Messenger => t(
+                lang,
+                "Chat, files, voice calls and screen sharing over the tunnel",
+                "گفتگو، فایل، تماس صوتی و اشتراک صفحه روی تونل",
+            ),
+            Page::Diagnostics => t(
+                lang,
+                "Check the tunnel, firewall, router and internet path",
+                "تونل، فایروال، روتر و مسیر اینترنت را بررسی کن",
+            ),
+            Page::Settings => t(
+                lang,
+                "Network, messenger, router and appearance",
+                "شبکه، پیام‌رسان، روتر و ظاهر برنامه",
+            ),
+            Page::About => t(lang, "Dirin, maker and license", "دیرین، سازنده و لایسنس"),
         }
     }
 }
 
-fn now_secs() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
+#[derive(Debug, Clone)]
+pub struct AppInfo {
+    pub name: String,
+    pub version: String,
+    pub maker: String,
+    pub repository: String,
+    pub organization_github: String,
+    pub website: String,
+    pub license: String,
+    pub platform: String,
+    pub windows_beta: bool,
 }
 
-fn settings_json(s: &Settings) -> Value {
-    json!({
-        "interface": s.interface,
-        "port": s.port,
-        "subnet": s.subnet,
-        "host_ip": s.host_ip,
-        "mtu": s.mtu,
-        "keepalive": s.keepalive,
-        "share_lan": s.share_lan,
-        "route_all": s.route_all,
-        "dns": s.dns,
-        "host_enabled": s.host_enabled,
-        "router_address": s.router_address,
-        "router_username": s.router_username,
-        "router_wan_interface": s.router_wan_interface,
-        "manage_router": s.manage_router,
-        "interval": s.interval,
-        "peer_name": s.peer_name,
-        "messenger_enabled": s.messenger_enabled,
-        "messenger_port": s.messenger_port,
-        "messenger_notify": s.messenger_notify,
-        "language": s.language,
-        "theme": s.theme,
-        "has_router_password": !s.router_password.is_empty(),
-    })
-}
-
-fn guest_json(profile: &GuestProfile) -> Value {
-    let tunnel = guest::tunnel_state(profile);
-    json!({
-        "ready": profile.ready(),
-        "endpoint": profile.endpoint,
-        "port": profile.port,
-        "host_public": profile.host_public,
-        "allowed": profile.allowed,
-        "subnet": profile.subnet,
-        "host_name": profile.host_name,
-        "interface": profile.interface,
-        "source": profile.source,
-        "saved_config": !guest::load_saved_config().trim().is_empty(),
-        "tunnel": tunnel,
-    })
-}
-
-fn messenger_status_json(state: &AppState, limit: usize) -> Value {
-    let messenger = state
-        .messenger
-        .lock()
-        .ok()
-        .and_then(|g| g.clone());
-    match messenger {
-        Some(messenger) => {
-            let mut history = messenger.history();
-            if history.len() > limit {
-                history = history.split_off(history.len() - limit);
-            }
-            json!({
-                "running": true,
-                "role": messenger.role(),
-                "self_public": messenger.self_public(),
-                "contacts": messenger.contacts(),
-                "history": history,
-            })
-        }
-        None => json!({"running": false, "contacts": [], "history": []}),
+pub fn platform_name() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
     }
 }
 
-fn build_dashboard(state: &AppState) -> Result<Value, String> {
+pub fn app_info() -> AppInfo {
+    AppInfo {
+        name: APP_NAME.into(),
+        version: VERSION.into(),
+        maker: ORG_NAME.into(),
+        repository: REPO_URL.into(),
+        organization_github: ORG_GITHUB_URL.into(),
+        website: ORG_WEBSITE_URL.into(),
+        license: LICENSE_NAME.into(),
+        platform: platform_name().into(),
+        windows_beta: cfg!(windows),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DashData {
+    pub settings: Settings,
+    pub host_state: State,
+    pub snap: engine::Snapshot,
+    pub guest_profile: GuestProfile,
+    pub guest_tunnel: guest::TunnelState,
+    pub firewall_manager: String,
+    pub planned_rules: Vec<String>,
+}
+
+fn load_dash_data() -> Result<DashData, String> {
     let mut settings = Settings::load();
     let mut host_state = State::load();
     let snap = engine::snapshot(&mut settings, &mut host_state, false);
-    let firewall_manager = hostops::firewall_manager_cached();
-    let port_info = state
-        .port_info
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let checks = diagnose::checks(&settings, &host_state, &snap, &port_info);
-    let (headline, detail) = diagnose::headline(&checks);
-    let peers: Vec<Value> = snap
-        .peers
-        .iter()
-        .map(|peer| {
-            let full = host_state.peer(&peer.id);
-            json!({
-                "id": peer.id,
-                "name": peer.name,
-                "ip": peer.ip,
-                "enabled": peer.enabled,
-                "online": peer.online,
-                "seconds_ago": peer.seconds_ago,
-                "state": peer.state(),
-                "bundled": peer.bundled,
-                "public": full.map(|p| p.public.clone()).unwrap_or_default(),
-                "note": full.map(|p| p.note.clone()).unwrap_or_default(),
-            })
-        })
-        .collect();
-    let profile = guest::load_profile();
-    let root_probe = state.root_probe.lock().ok().and_then(|g| g.clone());
-    let root_error = state
-        .root_error
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let messenger = messenger_status_json(state, 120);
-    Ok(json!({
-        "version": VERSION,
-        "platform": if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" },
-        "settings": settings_json(&settings),
-        "host": {
-            "enabled": settings.host_enabled,
-            "tunnel_up": snap.tunnel_up,
-            "interface": settings.interface,
-            "port": settings.port,
-            "subnet": settings.subnet,
-            "host_ip": settings.host_ip,
-            "endpoint": host_state.endpoint,
-            "endpoint_changed": snap.endpoint_changed,
-            "keys_ready": host_state.complete(),
-            "code": snap.code,
-            "public_key": host_state.host_public,
-            "lan_cidr": snap.lan_cidr,
-            "cgnat": snap.cgnat,
-            "public_ip": snap.public.ip,
-            "public_error": snap.public.error,
-            "local": snap.local,
-            "peers": peers,
-            "online_count": snap.online_count(),
-        },
-        "guest": guest_json(&profile),
-        "diagnose": {
-            "headline": headline,
-            "detail": detail,
-            "checks": checks,
-            "port_info": port_info,
-        },
-        "router": {
-            "address": settings.router_address,
-            "manage": settings.manage_router,
-            "gateway": snap.local.gateway,
-            "local_ip": snap.local.ip,
-            "mac": snap.local.mac,
-            "protocol": "UDP",
-            "steps": router::guide_steps(
-                if snap.local.gateway.is_empty() { &settings.router_address } else { &snap.local.gateway },
-                settings.port,
-                if snap.local.ip.is_empty() { "192.168.1.100" } else { &snap.local.ip },
-            ),
-        },
-        "firewall": {
-            "manager": firewall_manager,
-            "probe": root_probe,
-            "error": root_error,
-            "planned_rules": hostops::planned_rules(&engine::plan_for(&settings, &host_state, &snap.lan_cidr)),
-        },
-        "messenger": messenger,
-    }))
+    let guest_profile = guest::load_profile();
+    let guest_tunnel = guest::tunnel_state(&guest_profile);
+    let firewall_manager = hostops::firewall_manager();
+    let planned_rules =
+        hostops::planned_rules(&engine::plan_for(&settings, &host_state, &snap.lan_cidr));
+    Ok(DashData {
+        settings,
+        host_state,
+        snap,
+        guest_profile,
+        guest_tunnel,
+        firewall_manager,
+        planned_rules,
+    })
 }
 
-fn parse_settings_payload(payload: &Value) -> Result<Settings, String> {
-    let mut s = Settings::load();
-    let text = |key: &str| payload.get(key).and_then(|v| v.as_str()).map(|v| v.trim().to_string());
-    let flag = |key: &str| payload.get(key).and_then(|v| v.as_bool());
-    let number = |key: &str| payload.get(key).and_then(|v| v.as_u64());
-    if let Some(v) = text("interface") {
-        if !v.is_empty() {
-            s.interface = settings::safe_interface(&v);
-        }
-    }
-    if let Some(v) = number("port") {
-        if v == 0 || v > 65535 {
-            return Err("Tunnel port must be between 1 and 65535".into());
-        }
-        s.port = v as u16;
-    }
-    if let Some(v) = text("subnet") {
-        if !v.is_empty() {
-            let _ = dirin_core::sharecode::parse_cidr(&v)
-                .map_err(|_| "Subnet must look like 10.8.0.0/24".to_string())?;
-            s.subnet = v;
-        }
-    }
-    if let Some(v) = text("host_ip") {
-        if !v.is_empty() {
-            if v.parse::<std::net::Ipv4Addr>().is_err() {
-                return Err("Host tunnel address must be an IPv4 address".into());
-            }
-            s.host_ip = v;
-        }
-    }
-    if let Some(v) = number("mtu") {
-        s.mtu = v.clamp(576, 9000) as u16;
-    }
-    if let Some(v) = number("keepalive") {
-        s.keepalive = v.clamp(0, 65535) as u16;
-    }
-    if let Some(v) = flag("share_lan") {
-        s.share_lan = v;
-    }
-    if let Some(v) = flag("route_all") {
-        s.route_all = v;
-    }
-    if let Some(v) = text("dns") {
-        s.dns = v;
-    }
-    if let Some(v) = text("router_address") {
-        s.router_address = v;
-    }
-    if let Some(v) = text("router_username") {
-        s.router_username = v;
-    }
-    if let Some(v) = text("router_wan_interface") {
-        s.router_wan_interface = if v.is_empty() { "auto".into() } else { v };
-    }
-    if let Some(v) = flag("manage_router") {
-        s.manage_router = v;
-    }
-    if let Some(v) = number("interval") {
-        s.interval = v.max(15) as u32;
-    }
-    if let Some(v) = text("peer_name") {
-        s.peer_name = v;
-    }
-    if let Some(v) = flag("messenger_enabled") {
-        s.messenger_enabled = v;
-    }
-    if let Some(v) = number("messenger_port") {
-        if v < 1024 || v > 65535 {
-            return Err("Messenger port must be between 1024 and 65535".into());
-        }
-        s.messenger_port = v as u16;
-    }
-    if let Some(v) = flag("messenger_notify") {
-        s.messenger_notify = v;
-    }
-    if let Some(v) = text("language") {
-        s.language = if v == "fa" { "fa".into() } else { "en".into() };
-    }
-    if let Some(v) = text("theme") {
-        s.theme = match v.as_str() {
-            "light" | "dark" => v,
-            _ => "system".into(),
-        };
-    }
-    if let Some(v) = payload.get("router_password").and_then(|v| v.as_str()) {
-        if !v.is_empty() {
-            s.router_password = v.to_string();
-        }
-    }
-    if payload
-        .get("clear_router_password")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-    {
-        s.router_password.clear();
-    }
-    Ok(s)
+#[derive(Debug, Clone)]
+pub struct GuideData {
+    pub address: String,
+    pub port: u16,
+    pub local_ip: String,
+    pub mac: String,
+    pub gateway: String,
+    pub brand: String,
+    pub model: String,
+    pub login: String,
+    pub page_url: String,
+    pub public_ip: String,
 }
 
-fn stop_messenger_state(state: &AppState) {
-    if let Ok(mut guard) = state.messenger.lock() {
-        if let Some(messenger) = guard.take() {
-            messenger.stop();
-        }
-    }
-}
-
-fn start_messenger_internal(app: &tauri::AppHandle, state: &AppState) -> Result<Value, String> {
-    if let Ok(guard) = state.messenger.lock() {
-        if guard.is_some() {
-            return Ok(messenger_status_json(state, 200));
-        }
-    }
-    let settings = Settings::load();
-    if !settings.messenger_enabled {
-        return Err("Messenger is turned off in Settings".into());
-    }
-    let host_state = State::load();
-    let identity = messenger::active_identity(&settings, &host_state)?;
-    let (tx, rx) = mpsc::channel::<MessengerEvent>();
-    let messenger = Messenger::start(identity.clone(), tx)?;
-    let app_handle = app.clone();
-    std::thread::spawn(move || {
-        while let Ok(event) = rx.recv() {
-            let _ = app_handle.emit("messenger-event", &event);
-        }
-    });
-    let arc = Arc::new(messenger);
-    if let Ok(mut guard) = state.messenger.lock() {
-        *guard = Some(arc);
-    }
-    Ok(messenger_status_json(state, 200))
-}
-
-fn open_with_system(target: &str) -> Result<(), String> {
-    let status = if cfg!(windows) {
-        Command::new("cmd")
-            .args(["/C", "start", "", target])
-            .status()
-            .map_err(|e| e.to_string())?
-    } else if cfg!(target_os = "macos") {
-        Command::new("open").arg(target).status().map_err(|e| e.to_string())?
+fn build_guide(
+    address: &str,
+    port: u16,
+    local: &netinfo::LocalNet,
+    guess: &router::RouterGuess,
+    public_ip: &str,
+) -> GuideData {
+    let address = if address.trim().is_empty() {
+        "192.168.1.1".to_string()
     } else {
-        Command::new("xdg-open").arg(target).status().map_err(|e| e.to_string())?
+        address.trim().to_string()
     };
-    if status.success() {
-        Ok(())
+    let local_ip = if local.ip.is_empty() || local.ip == "0.0.0.0" {
+        "192.168.1.100".to_string()
     } else {
-        Err("The system could not open it".into())
-    }
-}
-
-#[tauri::command]
-fn app_info() -> Value {
-    json!({
-        "name": APP_NAME,
-        "version": VERSION,
-        "tagline_fa": APP_TAGLINE_FA,
-        "maker": ORG_NAME,
-        "repository": REPO_URL,
-        "organization_github": ORG_GITHUB_URL,
-        "website": ORG_WEBSITE_URL,
-        "license": LICENSE_NAME,
-        "platform": if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" },
-        "windows_beta": true,
-    })
-}
-
-#[tauri::command]
-async fn load_dashboard(state: tauri::State<'_, AppState>) -> Result<Value, String> {
-    let port_info = state.port_info.lock().map(|g| g.clone()).unwrap_or_default();
-    let root_probe = state.root_probe.lock().ok().and_then(|g| g.clone());
-    let root_error = state.root_error.lock().map(|g| g.clone()).unwrap_or_default();
-    let messenger_running = state.messenger.lock().map(|g| g.is_some()).unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || {
-        let temp_state = AppState {
-            messenger: Mutex::new(None),
-            port_info: Mutex::new(port_info),
-            root_probe: Mutex::new(root_probe),
-            root_error: Mutex::new(root_error),
-        };
-        let mut value = build_dashboard(&temp_state)?;
-        value["messenger"]["running"] = json!(messenger_running);
-        Ok(value)
-    })
-    .await
-    .map_err(|e| format!("dashboard task failed: {e}"))?
-}
-
-#[tauri::command]
-fn save_settings(state: tauri::State<'_, AppState>, settings: Value) -> Result<Value, String> {
-    let parsed = parse_settings_payload(&settings)?;
-    parsed.save();
-    stop_messenger_state(&state);
-    Ok(json!({"ok": true, "settings": settings_json(&parsed), "messenger_stopped": true}))
-}
-
-#[tauri::command]
-async fn host_start() -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let mut settings = Settings::load();
-        let mut host_state = State::load();
-        if !host_state.complete() {
-            host_state = State::generate();
-            host_state.save();
-        }
-        if host_state.enabled_peers().is_empty() {
-            return Err("Add at least one person first".into());
-        }
-        let _ = engine::snapshot(&mut settings, &mut host_state, false);
-        settings.host_enabled = true;
-        settings.save();
-        let result = engine::apply(&mut settings, &mut host_state, true);
-        let mut value = serde_json::to_value(&result).map_err(|e| e.to_string())?;
-        value["ok"] = json!(result.ok);
-        Ok(value)
-    })
-    .await
-    .map_err(|e| format!("host start task failed: {e}"))?
-}
-
-#[tauri::command]
-async fn host_stop(state: tauri::State<'_, AppState>) -> Result<Value, String> {
-    stop_messenger_state(&state);
-    tauri::async_runtime::spawn_blocking(|| {
-        let mut settings = Settings::load();
-        let host_state = State::load();
-        let result = engine::stop_hosting(&mut settings, &host_state);
-        serde_json::to_value(&result).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| format!("host stop task failed: {e}"))?
-}
-
-#[tauri::command]
-fn peer_add(name: String, ip: Option<String>) -> Result<Value, String> {
-    let name = name.trim().to_string();
-    if name.is_empty() {
-        return Err("Enter a name for the person".into());
-    }
-    let settings = Settings::load();
-    let mut host_state = State::load();
-    if !host_state.complete() {
-        host_state = State::generate();
-    }
-    let peer = host_state
-        .add_peer(&name, &settings.subnet, &settings.host_ip, &ip.unwrap_or_default())
-        .ok_or_else(|| "No free tunnel address left in this subnet".to_string())?
-        .clone();
-    host_state.save();
-    Ok(json!({
-        "ok": true,
-        "id": peer.id,
-        "name": peer.name,
-        "ip": peer.ip,
-        "public": peer.public,
-    }))
-}
-
-#[tauri::command]
-fn peer_remove(peer_id: String) -> Result<Value, String> {
-    let mut host_state = State::load();
-    let removed = host_state.remove_peer(&peer_id);
-    if removed {
-        host_state.save();
-    }
-    Ok(json!({"ok": removed, "removed": removed}))
-}
-
-#[tauri::command]
-fn peer_toggle(peer_id: String, enabled: bool) -> Result<Value, String> {
-    let mut host_state = State::load();
-    let Some(peer) = host_state.peer_mut(&peer_id) else {
-        return Err("Peer not found".into());
+        local.ip.clone()
     };
-    peer.enabled = enabled;
-    let value = json!({"ok": true, "id": peer.id, "enabled": peer.enabled});
-    host_state.save();
-    Ok(value)
+    GuideData {
+        page_url: format!("http://{address}/"),
+        address,
+        port,
+        local_ip,
+        mac: local.mac.clone(),
+        gateway: local.gateway.clone(),
+        brand: guess.brand.clone(),
+        model: guess.model.clone(),
+        login: guess.login.clone(),
+        public_ip: public_ip.to_string(),
+    }
 }
 
-#[tauri::command]
-fn peer_code(peer_id: String, endpoint: Option<String>) -> Result<Value, String> {
-    let settings = Settings::load();
-    let host_state = State::load();
-    let peer = host_state
-        .peer(&peer_id)
-        .ok_or_else(|| "Peer not found".to_string())?;
-    let code = engine::profile_code(&settings, &host_state, peer, &endpoint.unwrap_or_default())?;
-    Ok(json!({
-        "ok": true,
-        "id": peer.id,
-        "name": peer.name,
-        "ip": peer.ip,
-        "code": code,
-    }))
+#[derive(Debug, Clone)]
+pub struct CodeModal {
+    pub peer_id: String,
+    pub peer_name: String,
+    pub endpoint: String,
+    pub code: String,
+    pub error: String,
 }
 
-#[tauri::command]
-fn open_client_bundle() -> Result<Value, String> {
-    let settings = Settings::load();
-    let host_state = State::load();
-    let path = engine::build_client_bundle(&settings, &host_state)?;
-    let parent = path.parent().unwrap_or(&path);
-    let _ = engine::open_folder(parent);
-    Ok(json!({"ok": true, "path": parent.to_string_lossy()}))
+#[derive(Debug, Clone)]
+pub struct GuideModal {
+    pub loading: bool,
+    pub failed_reason: String,
+    pub data: Option<GuideData>,
 }
 
-#[tauri::command]
-async fn guest_join(
-    state: tauri::State<'_, AppState>,
-    code: String,
-) -> Result<Value, String> {
-    stop_messenger_state(&state);
-    tauri::async_runtime::spawn_blocking(move || {
-        let input = code.trim().to_string();
-        let text = if input.is_empty() {
-            let saved = guest::load_saved_config();
-            if saved.trim().is_empty() {
-                return Err("Paste a D2 code or dirin.conf first".into());
-            }
-            saved
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmKind {
+    HostStop,
+    PeerRemove,
+    GuestLeave,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfirmModal {
+    pub kind: ConfirmKind,
+    pub peer_id: String,
+    pub peer_name: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum Modal {
+    Code(CodeModal),
+    Guide(GuideModal),
+    Confirm(ConfirmModal),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Info,
+    Good,
+    Warn,
+    Bad,
+}
+
+#[derive(Debug, Clone)]
+pub struct Toast {
+    pub text: String,
+    pub kind: ToastKind,
+    pub until: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingKey {
+    Interface,
+    Port,
+    Subnet,
+    HostIp,
+    Mtu,
+    Keepalive,
+    Dns,
+    PeerName,
+    MessengerPort,
+    RouterAddress,
+    RouterUsername,
+    RouterWanInterface,
+    RouterPassword,
+    Interval,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoolKey {
+    ShareLan,
+    RouteAll,
+    MessengerEnabled,
+    MessengerNotify,
+    ManageRouter,
+    ClearRouterPassword,
+}
+
+#[derive(Debug, Clone)]
+pub struct SettingsDraft {
+    pub interface: String,
+    pub port: String,
+    pub subnet: String,
+    pub host_ip: String,
+    pub mtu: String,
+    pub keepalive: String,
+    pub dns: String,
+    pub share_lan: bool,
+    pub route_all: bool,
+    pub peer_name: String,
+    pub messenger_enabled: bool,
+    pub messenger_port: String,
+    pub messenger_notify: bool,
+    pub router_address: String,
+    pub router_username: String,
+    pub router_wan_interface: String,
+    pub router_password: String,
+    pub clear_router_password: bool,
+    pub manage_router: bool,
+    pub interval: String,
+    pub theme: ThemeMode,
+    pub language: Lang,
+}
+
+impl SettingsDraft {
+    pub fn from_settings(s: &Settings) -> Self {
+        SettingsDraft {
+            interface: s.interface.clone(),
+            port: s.port.to_string(),
+            subnet: s.subnet.clone(),
+            host_ip: s.host_ip.clone(),
+            mtu: s.mtu.to_string(),
+            keepalive: s.keepalive.to_string(),
+            dns: s.dns.clone(),
+            share_lan: s.share_lan,
+            route_all: s.route_all,
+            peer_name: s.peer_name.clone(),
+            messenger_enabled: s.messenger_enabled,
+            messenger_port: s.messenger_port.to_string(),
+            messenger_notify: s.messenger_notify,
+            router_address: s.router_address.clone(),
+            router_username: s.router_username.clone(),
+            router_wan_interface: s.router_wan_interface.clone(),
+            router_password: String::new(),
+            clear_router_password: false,
+            manage_router: s.manage_router,
+            interval: s.interval.to_string(),
+            theme: ThemeMode::from_setting(&s.theme),
+            language: Lang::from_setting(&s.language),
+        }
+    }
+
+    pub fn to_settings(&self, existing: &Settings) -> Result<Settings, String> {
+        let mut s = existing.clone();
+        s.interface = settings::require_owned_interface(&self.interface)?;
+        s.port = parse_port(&self.port, "Tunnel port", 1, 65535)?;
+        let subnet = self.subnet.trim();
+        dirin_core::sharecode::parse_cidr(subnet)
+            .map_err(|_| "Subnet must look like 10.8.0.0/24".to_string())?;
+        s.subnet = subnet.to_string();
+        let host_ip = self.host_ip.trim();
+        if host_ip.parse::<std::net::Ipv4Addr>().is_err() {
+            return Err("Host tunnel address must be an IPv4 address".into());
+        }
+        s.host_ip = host_ip.to_string();
+        s.mtu = parse_port(&self.mtu, "MTU", 576, 9000)?;
+        s.keepalive = parse_port(&self.keepalive, "Keepalive", 0, 65535)?;
+        s.dns = self.dns.trim().to_string();
+        s.share_lan = self.share_lan;
+        s.route_all = self.route_all;
+        s.peer_name = self.peer_name.trim().to_string();
+        s.messenger_enabled = self.messenger_enabled;
+        s.messenger_port = parse_port(&self.messenger_port, "Messenger port", 1024, 65535)?;
+        s.messenger_notify = self.messenger_notify;
+        s.router_address = self.router_address.trim().to_string();
+        s.router_username = self.router_username.trim().to_string();
+        s.router_wan_interface = if self.router_wan_interface.trim().is_empty() {
+            "auto".into()
         } else {
-            let parsed = guest::parse_input(&input, "", 0);
-            if !parsed.ok {
-                return Err(if parsed.error.is_empty() {
-                    "Could not read that code".into()
-                } else {
-                    parsed.error
-                });
-            }
-            if parsed.text.trim().is_empty() {
-                return Err("That code only carries the address. Use a D2 code or dirin.conf".into());
-            }
-            parsed.text
+            self.router_wan_interface.trim().to_string()
         };
-        let info = guest::inspect_config(&text);
-        if !info.ok {
-            return Err(if info.error.is_empty() {
-                "The config is missing a key or address".into()
-            } else {
-                info.error
-            });
+        if !self.router_password.is_empty() {
+            s.router_password = self.router_password.clone();
+        } else if self.clear_router_password {
+            s.router_password.clear();
         }
-        let values = guest::read_config(&text);
-        let profile = GuestProfile {
-            endpoint: info.endpoint.clone(),
-            port: info.port,
-            host_public: values.get("public_key").cloned().unwrap_or_default(),
-            allowed: values.get("allowed_ips").cloned().unwrap_or_default(),
-            subnet: guest::subnet_of(values.get("address").map(|s| s.as_str()).unwrap_or("")),
-            host_name: values.get("comment").cloned().unwrap_or_default(),
-            interface: GUEST_IFACE.into(),
-            code: input.clone(),
-            saved_at: now_secs(),
-            source: if input.is_empty() { "saved".into() } else { info.source.clone() },
+        s.manage_router = self.manage_router;
+        let interval: u32 = self
+            .interval
+            .trim()
+            .parse()
+            .map_err(|_| "Check interval must be a number".to_string())?;
+        s.interval = interval.max(15);
+        s.theme = self.theme.as_setting().into();
+        s.language = self.language.as_setting().into();
+        Ok(s)
+    }
+}
+
+fn parse_port(value: &str, label: &str, min: u16, max: u16) -> Result<u16, String> {
+    let parsed: u32 = value
+        .trim()
+        .parse()
+        .map_err(|_| format!("{label} must be a number"))?;
+    if parsed < min as u32 || parsed > max as u32 {
+        return Err(format!("{label} must be between {min} and {max}"));
+    }
+    Ok(parsed as u16)
+}
+
+#[derive(Debug, Clone)]
+pub struct CallView {
+    pub id: String,
+    pub peer: String,
+    pub peer_name: String,
+    pub outgoing: bool,
+    pub state: String,
+    pub started_at: Option<Instant>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScreenView {
+    pub id: String,
+    pub peer: String,
+    pub peer_name: String,
+    pub outgoing: bool,
+    pub state: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct FileProg {
+    pub id: String,
+    pub from: String,
+    pub name: String,
+    pub sent: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct RouterOpenOutcome {
+    pub result: router::PortResult,
+    pub guide: GuideData,
+}
+
+#[derive(Debug, Clone)]
+pub struct IpRefreshPayload {
+    pub result: engine::RefreshResult,
+    pub dash: DashData,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostAction {
+    Start,
+    Stop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestAction {
+    Join,
+    Leave,
+    Change,
+    Reconnect,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Tick,
+    Navigate(Page),
+    ToggleLang,
+    ToggleTheme,
+    RefreshAll,
+    RefreshIp,
+    DashLoaded(Result<Box<DashData>, String>),
+    IpRefreshed(Box<IpRefreshPayload>),
+    HostStart,
+    HostStop,
+    HostDone {
+        action: HostAction,
+        result: Result<(bool, String), String>,
+    },
+    PeerNameChanged(String),
+    PeerIpChanged(String),
+    PeerAdd,
+    PeerToggle {
+        id: String,
+        enabled: bool,
+    },
+    PeerRemove {
+        id: String,
+        name: String,
+    },
+    PeerCode {
+        id: String,
+    },
+    CodeEndpointChanged(String),
+    Copy(String),
+    OpenUrl(String),
+    OpenBundle,
+    JoinAction(text_editor::Action),
+    JoinPickFile,
+    JoinFileLoaded(Result<Option<String>, String>),
+    JoinSubmit,
+    GuestDone {
+        action: GuestAction,
+        result: Result<String, String>,
+    },
+    GuestChangeInput(String),
+    GuestChange,
+    GuestReconnect,
+    EndpointInputChanged(String),
+    EndpointApply,
+    GuestLeave,
+    FirewallProbe,
+    FirewallProbeDone {
+        probe: Option<Probe>,
+        error: String,
+        manager: String,
+    },
+    RouterOpen,
+    RouterOpenDone(Box<RouterOpenOutcome>),
+    RouterGuide,
+    RouterGuideDone(Box<GuideData>),
+    RouterCheck,
+    RouterCheckDone(Box<router::RouterCheck>),
+    CloseModal,
+    ConfirmAccept,
+    SettingsField {
+        key: SettingKey,
+        value: String,
+    },
+    SettingsToggle {
+        key: BoolKey,
+        value: bool,
+    },
+    SettingsTheme(ThemeMode),
+    SettingsLanguage(Lang),
+    SettingsSave,
+    SettingsReset,
+    MessengerStart,
+    MessengerStop,
+    MessengerStarted(Result<(), String>),
+    MessengerStopped,
+    MessengerEvent(MessengerEvent),
+    ChatInputChanged(String),
+    ChatSend,
+    SelectTarget(String),
+    StartCall,
+    AcceptCall(String),
+    DeclineCall(String),
+    EndCall(String),
+    StartScreen,
+    AcceptScreen(String),
+    DeclineScreen(String),
+    StopScreen(String),
+    PickFile,
+    FileSendDone(Result<String, String>),
+    OpenReceived,
+}
+
+static GLOBAL_QUEUE: OnceLock<Arc<Mutex<Vec<Message>>>> = OnceLock::new();
+
+fn global_queue() -> Arc<Mutex<Vec<Message>>> {
+    GLOBAL_QUEUE
+        .get_or_init(|| Arc::new(Mutex::new(Vec::new())))
+        .clone()
+}
+
+pub struct App {
+    pub lang: Lang,
+    pub theme_mode: ThemeMode,
+    pub page: Page,
+    pub info: AppInfo,
+    pub settings: Settings,
+    pub host_state: State,
+    pub snap: engine::Snapshot,
+    pub guest_profile: GuestProfile,
+    pub guest_tunnel: guest::TunnelState,
+    pub firewall_manager: String,
+    pub planned_rules: Vec<String>,
+    pub port_info: PortInfo,
+    pub root_probe: Option<Probe>,
+    pub root_error: String,
+    pub loading: bool,
+    pub dash_loaded: bool,
+    pub refreshing: bool,
+    pub busy: Option<String>,
+    pub toast: Option<Toast>,
+    pub modal: Option<Modal>,
+    pub peer_name_input: String,
+    pub peer_ip_input: String,
+    pub join_content: text_editor::Content,
+    pub guest_change_input: String,
+    pub endpoint_input: String,
+    pub endpoint_dirty: bool,
+    pub settings_draft: SettingsDraft,
+    pub settings_dirty: bool,
+    pub router_check: Option<router::RouterCheck>,
+    pub router_check_busy: bool,
+    pub messenger_slot: Arc<Mutex<Option<Arc<Messenger>>>>,
+    pub messenger_running: bool,
+    pub messenger_starting: bool,
+    pub messenger_role: String,
+    pub self_public: String,
+    pub contacts: Vec<Contact>,
+    pub history: Vec<ChatMessage>,
+    pub selected_target: String,
+    pub chat_input: String,
+    pub file_progress: HashMap<String, FileProg>,
+    pub call: Option<CallView>,
+    pub screen: Option<ScreenView>,
+    pub screen_frame: Option<image::Handle>,
+    pub outgoing_call_id: Option<String>,
+    pub outgoing_screen_id: Option<String>,
+    pub queue: Arc<Mutex<Vec<Message>>>,
+    last_tick: Instant,
+    last_dash_refresh: Instant,
+    last_messenger_poll: Instant,
+    last_messenger_attempt: Option<Instant>,
+    pub unread: usize,
+}
+
+impl App {
+    pub fn new() -> Self {
+        let settings = Settings::load();
+        let host_state = State::load();
+        let lang = Lang::from_setting(&settings.language);
+        let theme_mode = ThemeMode::from_setting(&settings.theme);
+        let draft = SettingsDraft::from_settings(&settings);
+        let queue = global_queue();
+        let app = App {
+            lang,
+            theme_mode,
+            page: Page::Dashboard,
+            info: app_info(),
+            settings: settings.clone(),
+            host_state,
+            snap: engine::Snapshot::default(),
+            guest_profile: GuestProfile::default(),
+            guest_tunnel: guest::TunnelState::default(),
+            firewall_manager: String::new(),
+            planned_rules: Vec::new(),
+            port_info: PortInfo::default(),
+            root_probe: None,
+            root_error: String::new(),
+            loading: true,
+            dash_loaded: false,
+            refreshing: false,
+            busy: None,
+            toast: None,
+            modal: None,
+            peer_name_input: String::new(),
+            peer_ip_input: String::new(),
+            join_content: text_editor::Content::new(),
+            guest_change_input: String::new(),
+            endpoint_input: String::new(),
+            endpoint_dirty: false,
+            settings_draft: draft,
+            settings_dirty: false,
+            router_check: None,
+            router_check_busy: false,
+            messenger_slot: Arc::new(Mutex::new(None)),
+            messenger_running: false,
+            messenger_starting: false,
+            messenger_role: String::new(),
+            self_public: String::new(),
+            contacts: Vec::new(),
+            history: Vec::new(),
+            selected_target: "all".into(),
+            chat_input: String::new(),
+            file_progress: HashMap::new(),
+            call: None,
+            screen: None,
+            screen_frame: None,
+            outgoing_call_id: None,
+            outgoing_screen_id: None,
+            queue,
+            last_tick: Instant::now(),
+            last_dash_refresh: Instant::now(),
+            last_messenger_poll: Instant::now(),
+            last_messenger_attempt: None,
+            unread: 0,
         };
-        guest::save_profile(&profile)?;
-        guest::save_saved_config(&text)?;
-        guest::install_config(&text)?;
-        Ok(json!({
-            "ok": true,
-            "endpoint": profile.endpoint,
-            "port": profile.port,
-            "address": values.get("address").cloned().unwrap_or_default(),
-            "allowed": profile.allowed,
-            "subnet": profile.subnet,
-            "guest": guest_json(&profile),
-        }))
-    })
-    .await
-    .map_err(|e| format!("join task failed: {e}"))?
+        app.spawn_dash_refresh();
+        app
+    }
+
+    pub fn spawn<F>(&self, f: F)
+    where
+        F: FnOnce() -> Message + Send + 'static,
+    {
+        let queue = self.queue.clone();
+        std::thread::spawn(move || {
+            let message = f();
+            if let Ok(mut guard) = queue.lock() {
+                guard.push(message);
+            }
+        });
+    }
+
+    pub fn spawn_dash_refresh(&self) {
+        self.spawn(|| match load_dash_data() {
+            Ok(data) => Message::DashLoaded(Ok(Box::new(data))),
+            Err(error) => Message::DashLoaded(Err(error)),
+        });
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>, kind: ToastKind) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            kind,
+            until: Instant::now()
+                + Duration::from_millis(if kind == ToastKind::Bad { 6000 } else { 3800 }),
+        });
+    }
+
+    pub fn current_checks(&self) -> Vec<Check> {
+        let mut snap = self.snap.clone();
+        snap.root = self.root_probe.clone();
+        snap.root_error = self.root_error.clone();
+        diagnose::checks(&self.settings, &self.host_state, &snap, &self.port_info)
+    }
+
+    pub fn headline(&self) -> (String, String) {
+        diagnose::headline(&self.current_checks())
+    }
+
+    pub fn platform_label(&self) -> String {
+        if cfg!(windows) {
+            t(self.lang, "Windows (Beta)", "ویندوز (بتا)")
+        } else if cfg!(target_os = "macos") {
+            t(self.lang, "macOS", "مک‌اواس")
+        } else {
+            t(self.lang, "Linux", "لینوکس")
+        }
+    }
+
+    pub fn messenger(&self) -> Option<Arc<Messenger>> {
+        self.messenger_slot.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn apply_dash(&mut self, data: DashData) {
+        self.settings = data.settings.clone();
+        self.host_state = data.host_state.clone();
+        self.snap = data.snap;
+        self.guest_profile = data.guest_profile;
+        self.guest_tunnel = data.guest_tunnel;
+        self.firewall_manager = data.firewall_manager;
+        self.planned_rules = data.planned_rules;
+        self.loading = false;
+        self.dash_loaded = true;
+        self.refreshing = false;
+        if !self.endpoint_dirty {
+            let endpoint = if !self.host_state.endpoint.is_empty() {
+                self.host_state.endpoint.clone()
+            } else {
+                self.snap.public.ip.clone()
+            };
+            self.endpoint_input = endpoint;
+        }
+        if !self.settings_dirty {
+            self.settings_draft = SettingsDraft::from_settings(&self.settings);
+            self.lang = Lang::from_setting(&self.settings.language);
+            self.theme_mode = ThemeMode::from_setting(&self.settings.theme);
+        }
+    }
+
+    fn stop_messenger(&mut self) {
+        let messenger = self.messenger_slot.lock().ok().and_then(|mut g| g.take());
+        if let Some(m) = messenger {
+            m.stop();
+        }
+        self.messenger_running = false;
+        self.messenger_starting = false;
+        self.call = None;
+        self.screen = None;
+        self.screen_frame = None;
+        self.file_progress.clear();
+    }
+
+    fn spawn_messenger_start(&mut self) {
+        if self.messenger_running || self.messenger_starting {
+            return;
+        }
+        if !self.settings.messenger_enabled {
+            return;
+        }
+        self.messenger_starting = true;
+        self.last_messenger_attempt = Some(Instant::now());
+        let slot = self.messenger_slot.clone();
+        let queue = self.queue.clone();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<(), String> {
+                let settings = Settings::load();
+                let host_state = State::load();
+                let identity = messenger::active_identity(&settings, &host_state)?;
+                let (tx, rx) = mpsc::channel::<MessengerEvent>();
+                let messenger = Messenger::start(identity, tx)?;
+                if let Ok(mut guard) = slot.lock() {
+                    *guard = Some(Arc::new(messenger));
+                }
+                let event_queue = queue.clone();
+                std::thread::spawn(move || {
+                    while let Ok(event) = rx.recv() {
+                        if let Ok(mut guard) = event_queue.lock() {
+                            guard.push(Message::MessengerEvent(event));
+                        }
+                    }
+                });
+                Ok(())
+            })();
+            if let Ok(mut guard) = queue.lock() {
+                guard.push(Message::MessengerStarted(result));
+            }
+        });
+    }
+
+    fn refresh_messenger_data(&mut self) {
+        if let Some(m) = self.messenger() {
+            self.messenger_running = true;
+            self.messenger_starting = false;
+            self.messenger_role = m.role().to_string();
+            self.self_public = m.self_public().to_string();
+            self.contacts = m.contacts();
+            self.history = m.history();
+            if self.history.len() > 400 {
+                let start = self.history.len() - 400;
+                self.history = self.history.split_off(start);
+            }
+        } else if self.messenger_running {
+            self.messenger_running = false;
+        }
+    }
+
+    fn handle_messenger_event(&mut self, event: MessengerEvent) {
+        match event {
+            MessengerEvent::State {
+                running,
+                role,
+                self_public,
+                contacts,
+                ..
+            } => {
+                self.messenger_running = running;
+                self.messenger_starting = false;
+                self.messenger_role = role;
+                if !self_public.is_empty() {
+                    self.self_public = self_public;
+                }
+                self.contacts = contacts;
+            }
+            MessengerEvent::Message { message } => {
+                if !self.history.iter().any(|m| m.id == message.id) {
+                    let mine = message.mine;
+                    let from_name = if message.from_name.is_empty() {
+                        self.contact_name(&message.from)
+                    } else {
+                        message.from_name.clone()
+                    };
+                    let kind = message.kind.clone();
+                    let text = message.text.clone();
+                    self.history.push(message);
+                    if !mine && self.page != Page::Messenger {
+                        self.unread += 1;
+                        if self.settings.messenger_notify {
+                            let preview = if kind == "file" {
+                                format!("{}: {}", from_name, text)
+                            } else {
+                                format!("{from_name}: {text}")
+                            };
+                            self.toast(preview, ToastKind::Info);
+                        }
+                    }
+                }
+            }
+            MessengerEvent::FileProgress {
+                id,
+                from,
+                name,
+                sent,
+                total,
+            } => {
+                self.file_progress.insert(
+                    id.clone(),
+                    FileProg {
+                        id,
+                        from,
+                        name,
+                        sent,
+                        total,
+                    },
+                );
+            }
+            MessengerEvent::FileReceived {
+                id,
+                from_name,
+                name,
+                path,
+                ..
+            } => {
+                self.file_progress.remove(&id);
+                self.toast(
+                    t(
+                        self.lang,
+                        &format!("File {name} from {from_name} saved to {path}"),
+                        &format!("فایل {name} از {from_name} دریافت شد و در {path} ذخیره شد"),
+                    ),
+                    ToastKind::Good,
+                );
+                self.refresh_messenger_data();
+            }
+            MessengerEvent::FileSent { id } => {
+                self.file_progress.remove(&id);
+                if let Some(msg) = self.history.iter_mut().find(|m| m.id == id) {
+                    msg.file_sent = true;
+                }
+                self.refresh_messenger_data();
+            }
+            MessengerEvent::FileError { id, error } => {
+                self.file_progress.remove(&id);
+                self.toast(
+                    t(
+                        self.lang,
+                        &format!("File error: {error}"),
+                        &format!("خطای فایل: {error}"),
+                    ),
+                    ToastKind::Bad,
+                );
+            }
+            MessengerEvent::CallState {
+                id,
+                state,
+                peer,
+                peer_name,
+                detail,
+            } => self.handle_call_state(id, state, peer, peer_name, detail),
+            MessengerEvent::ScreenState {
+                id,
+                state,
+                peer,
+                peer_name,
+                detail,
+            } => self.handle_screen_state(id, state, peer, peer_name, detail),
+            MessengerEvent::ScreenFrame { id, jpeg, .. } => {
+                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(jpeg.as_bytes())
+                {
+                    self.screen_frame = Some(image::Handle::from_bytes(bytes));
+                }
+                let _ = id;
+            }
+            MessengerEvent::Log { .. } => {}
+        }
+    }
+
+    fn contact_name(&self, public_key: &str) -> String {
+        if let Some(c) = self.contacts.iter().find(|c| c.public == public_key) {
+            if !c.name.is_empty() {
+                return c.name.clone();
+            }
+        }
+        if let Some(p) = self.snap.peers.iter().find(|p| p.id == public_key) {
+            return p.name.clone();
+        }
+        if public_key == self.self_public {
+            return t(self.lang, "You", "تو");
+        }
+        format!(
+            "{} {}",
+            t(self.lang, "Device", "دستگاه"),
+            public_key.chars().take(8).collect::<String>()
+        )
+    }
+
+    fn handle_call_state(
+        &mut self,
+        id: String,
+        state: String,
+        peer: String,
+        peer_name: String,
+        detail: String,
+    ) {
+        let is_outgoing = self.outgoing_call_id.as_deref() == Some(id.as_str());
+        let name = if peer_name.is_empty() {
+            self.contact_name(&peer)
+        } else {
+            peer_name.clone()
+        };
+        if state == "ringing" {
+            self.call = Some(CallView {
+                id,
+                peer,
+                peer_name: name,
+                outgoing: is_outgoing,
+                state: state.clone(),
+                started_at: None,
+                detail,
+            });
+        } else if state == "active" {
+            self.outgoing_call_id = None;
+            let started = self
+                .call
+                .as_ref()
+                .filter(|c| c.id == id)
+                .and_then(|c| c.started_at)
+                .or_else(|| Some(Instant::now()));
+            self.call = Some(CallView {
+                id,
+                peer,
+                peer_name: name,
+                outgoing: is_outgoing,
+                state,
+                started_at: started,
+                detail,
+            });
+            self.toast(
+                t(self.lang, "Voice call connected", "تماس صوتی برقرار شد"),
+                ToastKind::Good,
+            );
+        } else {
+            if self.call.as_ref().map(|c| c.id == id).unwrap_or(false) {
+                self.call = None;
+            }
+            if self.outgoing_call_id.as_deref() == Some(id.as_str()) {
+                self.outgoing_call_id = None;
+            }
+            if state == "declined" {
+                let msg = t(self.lang, "Call declined", "تماس رد شد");
+                self.toast(
+                    if detail.is_empty() {
+                        msg
+                    } else {
+                        format!("{msg}: {detail}")
+                    },
+                    ToastKind::Warn,
+                );
+            } else if state == "error" {
+                self.toast(
+                    t(
+                        self.lang,
+                        &format!("Call error: {detail}"),
+                        &format!("خطای تماس: {detail}"),
+                    ),
+                    ToastKind::Bad,
+                );
+            } else if !detail.is_empty() && detail != "ended" {
+                self.toast(
+                    t(
+                        self.lang,
+                        &format!("Call ended: {detail}"),
+                        &format!("تماس پایان یافت: {detail}"),
+                    ),
+                    ToastKind::Info,
+                );
+            }
+        }
+    }
+
+    fn handle_screen_state(
+        &mut self,
+        id: String,
+        state: String,
+        peer: String,
+        peer_name: String,
+        detail: String,
+    ) {
+        let is_outgoing = self.outgoing_screen_id.as_deref() == Some(id.as_str());
+        let name = if peer_name.is_empty() {
+            self.contact_name(&peer)
+        } else {
+            peer_name.clone()
+        };
+        if state == "ringing" {
+            self.screen = Some(ScreenView {
+                id,
+                peer,
+                peer_name: name,
+                outgoing: is_outgoing,
+                state: state.clone(),
+                detail,
+            });
+        } else if state == "active" {
+            self.outgoing_screen_id = None;
+            self.screen = Some(ScreenView {
+                id,
+                peer,
+                peer_name: name,
+                outgoing: is_outgoing,
+                state,
+                detail,
+            });
+        } else {
+            if self.screen.as_ref().map(|s| s.id == id).unwrap_or(false) {
+                self.screen = None;
+                self.screen_frame = None;
+            }
+            if self.outgoing_screen_id.as_deref() == Some(id.as_str()) {
+                self.outgoing_screen_id = None;
+            }
+            if state == "declined" {
+                self.toast(
+                    t(self.lang, "Screen share declined", "اشتراک صفحه رد شد"),
+                    ToastKind::Warn,
+                );
+            } else if state == "error" {
+                self.toast(
+                    t(
+                        self.lang,
+                        &format!("Screen share error: {detail}"),
+                        &format!("خطای اشتراک صفحه: {detail}"),
+                    ),
+                    ToastKind::Bad,
+                );
+            } else if !detail.is_empty() && detail != "stopped" && detail != "ended" {
+                self.toast(
+                    t(
+                        self.lang,
+                        &format!("Screen share ended: {detail}"),
+                        &format!("اشتراک صفحه پایان یافت: {detail}"),
+                    ),
+                    ToastKind::Info,
+                );
+            }
+        }
+    }
+
+    fn open_peer_code(&mut self, peer_id: &str) {
+        let settings = Settings::load();
+        let state = State::load();
+        let Some(peer) = state.peer(peer_id).cloned() else {
+            self.toast(
+                t(self.lang, "Person not found", "فرد پیدا نشد"),
+                ToastKind::Bad,
+            );
+            return;
+        };
+        let endpoint = if !state.endpoint.is_empty() {
+            state.endpoint.clone()
+        } else if !self.snap.public.ip.is_empty() {
+            self.snap.public.ip.clone()
+        } else {
+            String::new()
+        };
+        let code = match engine::profile_code(&settings, &state, &peer, &endpoint) {
+            Ok(code) => code,
+            Err(error) => {
+                self.toast(tr_core(self.lang, &error), ToastKind::Bad);
+                return;
+            }
+        };
+        self.modal = Some(Modal::Code(CodeModal {
+            peer_id: peer.id.clone(),
+            peer_name: peer.name.clone(),
+            endpoint,
+            code,
+            error: String::new(),
+        }));
+    }
+
+    fn update_code_endpoint(&mut self, endpoint: String) {
+        let Some(Modal::Code(modal)) = &self.modal else {
+            return;
+        };
+        let peer_id = modal.peer_id.clone();
+        let settings = Settings::load();
+        let state = State::load();
+        let Some(peer) = state.peer(&peer_id).cloned() else {
+            return;
+        };
+        let endpoint = endpoint.trim().to_string();
+        let (code, error) = if endpoint.is_empty() {
+            (
+                String::new(),
+                t(
+                    self.lang,
+                    "Enter the host address",
+                    "آدرس میزبان را وارد کن",
+                ),
+            )
+        } else {
+            match engine::profile_code(&settings, &state, &peer, &endpoint) {
+                Ok(code) => (code, String::new()),
+                Err(error) => (String::new(), tr_core(self.lang, &error)),
+            }
+        };
+        if let Some(Modal::Code(modal)) = &mut self.modal {
+            modal.endpoint = endpoint;
+            modal.code = code;
+            modal.error = error;
+        }
+    }
+
+    fn apply_endpoint(&mut self) {
+        let endpoint = self.endpoint_input.trim().to_string();
+        let mut settings = Settings::load();
+        let mut state = State::load();
+        match engine::set_endpoint(&mut settings, &mut state, &endpoint) {
+            Ok(result) => {
+                self.endpoint_dirty = false;
+                self.endpoint_input = result.new_ip.clone();
+                self.toast(
+                    t(
+                        self.lang,
+                        &format!(
+                            "Host address updated to {}. Configs and codes now use it.",
+                            result.new_ip
+                        ),
+                        &format!(
+                            "آدرس میزبان روی {} تنظیم شد؛ کانفیگ‌ها و کدها به‌روز شدند.",
+                            result.new_ip
+                        ),
+                    ),
+                    ToastKind::Good,
+                );
+                self.spawn_dash_refresh();
+            }
+            Err(error) => self.toast(tr_core(self.lang, &error), ToastKind::Bad),
+        }
+    }
+
+    fn save_settings(&mut self) {
+        let existing = Settings::load();
+        let was_running = self.messenger_running;
+        match self.settings_draft.to_settings(&existing) {
+            Ok(new) => {
+                let affects_messenger = new.interface != existing.interface
+                    || new.port != existing.port
+                    || new.subnet != existing.subnet
+                    || new.host_ip != existing.host_ip
+                    || new.peer_name != existing.peer_name
+                    || new.messenger_enabled != existing.messenger_enabled
+                    || new.messenger_port != existing.messenger_port;
+                new.save();
+                self.settings = new.clone();
+                self.settings_draft = SettingsDraft::from_settings(&new);
+                self.settings_dirty = false;
+                self.lang = Lang::from_setting(&new.language);
+                self.theme_mode = ThemeMode::from_setting(&new.theme);
+                if affects_messenger && was_running {
+                    self.stop_messenger();
+                    self.last_messenger_attempt = None;
+                }
+                self.toast(
+                    t(self.lang, "Settings saved", "تنظیمات ذخیره شد"),
+                    ToastKind::Good,
+                );
+                self.spawn_dash_refresh();
+            }
+            Err(error) => self.toast(tr_core(self.lang, &error), ToastKind::Bad),
+        }
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Tick => {
+                let now = Instant::now();
+                if let Some(toast) = &self.toast {
+                    if now >= toast.until {
+                        self.toast = None;
+                    }
+                }
+                if self.dash_loaded
+                    && !self.refreshing
+                    && self.busy.is_none()
+                    && now.duration_since(self.last_dash_refresh) > Duration::from_secs(5)
+                {
+                    self.last_dash_refresh = now;
+                    self.refreshing = true;
+                    self.spawn_dash_refresh();
+                }
+                if self.messenger_running
+                    && now.duration_since(self.last_messenger_poll) > Duration::from_millis(900)
+                {
+                    self.last_messenger_poll = now;
+                    self.refresh_messenger_data();
+                }
+                let tunnel_active = self.snap.tunnel_up || self.guest_tunnel.up;
+                if tunnel_active
+                    && self.dash_loaded
+                    && self.settings.messenger_enabled
+                    && !self.messenger_running
+                    && !self.messenger_starting
+                    && self
+                        .last_messenger_attempt
+                        .map(|at| at.elapsed() > Duration::from_secs(8))
+                        .unwrap_or(true)
+                {
+                    self.spawn_messenger_start();
+                }
+                let _ = self.last_tick;
+                self.last_tick = now;
+                Task::none()
+            }
+            Message::Navigate(page) => {
+                self.page = page;
+                if page == Page::Settings && !self.settings_dirty {
+                    self.settings_draft = SettingsDraft::from_settings(&self.settings);
+                }
+                if page == Page::Messenger {
+                    self.unread = 0;
+                }
+                Task::none()
+            }
+            Message::ToggleLang => {
+                self.lang = self.lang.toggle();
+                self.settings.language = self.lang.as_setting().into();
+                self.settings.save();
+                self.settings_draft.language = self.lang;
+                let msg = t(
+                    self.lang,
+                    "Language changed to English",
+                    "زبان به فارسی تغییر کرد",
+                );
+                self.toast(msg, ToastKind::Good);
+                Task::none()
+            }
+            Message::ToggleTheme => {
+                self.theme_mode = self.theme_mode.toggled();
+                self.settings.theme = self.theme_mode.as_setting().into();
+                self.settings.save();
+                self.settings_draft.theme = self.theme_mode;
+                Task::none()
+            }
+            Message::RefreshAll => {
+                self.spawn_dash_refresh();
+                self.toast(
+                    t(self.lang, "Refreshing…", "در حال به‌روزرسانی…"),
+                    ToastKind::Info,
+                );
+                Task::none()
+            }
+            Message::RefreshIp => {
+                if self.busy.is_some() {
+                    return Task::none();
+                }
+                self.busy = Some(t(
+                    self.lang,
+                    "Checking public IP…",
+                    "در حال بررسی IP عمومی…",
+                ));
+                let queue = self.queue.clone();
+                std::thread::spawn(move || {
+                    let mut settings = Settings::load();
+                    let mut state = State::load();
+                    let result = engine::refresh_public_ip(&mut settings, &mut state);
+                    let message = match load_dash_data() {
+                        Ok(dash) => {
+                            Message::IpRefreshed(Box::new(IpRefreshPayload { result, dash }))
+                        }
+                        Err(error) => Message::DashLoaded(Err(error)),
+                    };
+                    if let Ok(mut guard) = queue.lock() {
+                        guard.push(message);
+                    }
+                });
+                Task::none()
+            }
+            Message::DashLoaded(result) => {
+                self.refreshing = false;
+                match result {
+                    Ok(data) => {
+                        self.apply_dash(*data);
+                        if self.loading {
+                            self.loading = false;
+                        }
+                    }
+                    Err(error) => {
+                        self.loading = false;
+                        self.toast(
+                            t(
+                                self.lang,
+                                &format!("Could not load status: {error}"),
+                                &format!("دریافت وضعیت ممکن نشد: {error}"),
+                            ),
+                            ToastKind::Bad,
+                        );
+                    }
+                }
+                Task::none()
+            }
+            Message::IpRefreshed(payload) => {
+                self.busy = None;
+                let result = payload.result;
+                self.apply_dash(payload.dash);
+                if !result.ok {
+                    let reason = tr_core(self.lang, &result.error);
+                    self.toast(
+                        t(
+                            self.lang,
+                            &format!("Public IP check failed: {reason}"),
+                            &format!("بررسی IP عمومی ناموفق بود: {reason}"),
+                        ),
+                        ToastKind::Bad,
+                    );
+                } else if result.changed {
+                    self.toast(
+                        t(
+                            self.lang,
+                            &format!(
+                                "Public IP updated to {}. Configs and codes now use the new IP.",
+                                result.new_ip
+                            ),
+                            &format!(
+                                "IP عمومی روی {} به‌روز شد؛ کانفیگ‌ها و کدها با IP جدید ساخته شدند.",
+                                result.new_ip
+                            ),
+                        ),
+                        ToastKind::Good,
+                    );
+                } else if !result.error.is_empty() {
+                    let reason = tr_core(self.lang, &result.error);
+                    self.toast(
+                        t(
+                            self.lang,
+                            &format!("Public IP is {} but {reason}", result.new_ip),
+                            &format!("IP عمومی {} است اما {reason}", result.new_ip),
+                        ),
+                        ToastKind::Warn,
+                    );
+                } else {
+                    self.toast(
+                        t(
+                            self.lang,
+                            &format!("Public IP is unchanged: {}", result.new_ip),
+                            &format!("IP عمومی تغییری نکرد: {}", result.new_ip),
+                        ),
+                        ToastKind::Good,
+                    );
+                }
+                Task::none()
+            }
+            Message::HostStart => {
+                if self.busy.is_some() {
+                    return Task::none();
+                }
+                self.busy = Some(t(
+                    self.lang,
+                    "Applying hosting settings…",
+                    "در حال اعمال تنظیمات میزبانی…",
+                ));
+                let queue = self.queue.clone();
+                std::thread::spawn(move || {
+                    let result = (|| -> Result<(bool, String), String> {
+                        let mut settings = Settings::load();
+                        let mut host_state = State::load();
+                        if !host_state.complete() {
+                            host_state = State::generate();
+                            host_state.save();
+                        }
+                        if host_state.enabled_peers().is_empty() {
+                            return Err("Add at least one person first".into());
+                        }
+                        let _ = engine::snapshot(&mut settings, &mut host_state, false);
+                        settings.host_enabled = true;
+                        settings.save();
+                        let result = engine::apply(&mut settings, &mut host_state, true);
+                        Ok((result.ok, result.error))
+                    })();
+                    if let Ok(mut guard) = queue.lock() {
+                        guard.push(Message::HostDone {
+                            action: HostAction::Start,
+                            result,
+                        });
+                    }
+                });
+                Task::none()
+            }
+            Message::HostStop => {
+                self.modal = Some(Modal::Confirm(ConfirmModal {
+                    kind: ConfirmKind::HostStop,
+                    peer_id: String::new(),
+                    peer_name: String::new(),
+                }));
+                Task::none()
+            }
+            Message::HostDone { action, result } => {
+                self.busy = None;
+                match result {
+                    Ok((true, _)) => {
+                        if action == HostAction::Start {
+                            self.toast(
+                                t(self.lang, "Hosting is on", "میزبانی روشن شد"),
+                                ToastKind::Good,
+                            );
+                        } else {
+                            self.toast(
+                                t(self.lang, "Hosting stopped", "میزبانی متوقف شد"),
+                                ToastKind::Good,
+                            );
+                        }
+                    }
+                    Ok((false, error)) => {
+                        let error = tr_core(self.lang, &error);
+                        self.toast(
+                            t(
+                                self.lang,
+                                &format!("Hosting failed: {error}"),
+                                &format!("میزبانی ناموفق بود: {error}"),
+                            ),
+                            ToastKind::Bad,
+                        );
+                    }
+                    Err(error) => {
+                        let error = tr_core(self.lang, &error);
+                        self.toast(
+                            t(
+                                self.lang,
+                                &format!("Hosting failed: {error}"),
+                                &format!("میزبانی ناموفق بود: {error}"),
+                            ),
+                            ToastKind::Bad,
+                        );
+                    }
+                }
+                self.spawn_dash_refresh();
+                Task::none()
+            }
+            Message::PeerNameChanged(value) => {
+                self.peer_name_input = value;
+                Task::none()
+            }
+            Message::PeerIpChanged(value) => {
+                self.peer_ip_input = value;
+                Task::none()
+            }
+            Message::PeerAdd => {
+                let name = self.peer_name_input.trim().to_string();
+                if name.is_empty() {
+                    self.toast(
+                        t(self.lang, "Enter a name first", "اول یک نام وارد کن"),
+                        ToastKind::Warn,
+                    );
+                    return Task::none();
+                }
+                let settings = Settings::load();
+                let mut host_state = State::load();
+                if !host_state.complete() {
+                    host_state = State::generate();
+                }
+                let ip = self.peer_ip_input.trim().to_string();
+                match host_state.add_peer(&name, &settings.subnet, &settings.host_ip, &ip) {
+                    Some(peer) => {
+                        let peer_ip = peer.ip.clone();
+                        host_state.save();
+                        self.peer_name_input.clear();
+                        self.peer_ip_input.clear();
+                        self.toast(
+                            t(
+                                self.lang,
+                                &format!("Added {name} at {peer_ip}"),
+                                &format!("{name} با آدرس {peer_ip} اضافه شد"),
+                            ),
+                            ToastKind::Good,
+                        );
+                        self.spawn_dash_refresh();
+                    }
+                    None => self.toast(
+                        t(
+                            self.lang,
+                            "No free tunnel address left in this subnet",
+                            "آدرس آزادی در این زیرشبکه نمانده",
+                        ),
+                        ToastKind::Bad,
+                    ),
+                }
+                Task::none()
+            }
+            Message::PeerToggle { id, enabled } => {
+                let mut state = State::load();
+                if let Some(peer) = state.peer_mut(&id) {
+                    peer.enabled = enabled;
+                    state.save();
+                }
+                self.spawn_dash_refresh();
+                Task::none()
+            }
+            Message::PeerRemove { id, name } => {
+                self.modal = Some(Modal::Confirm(ConfirmModal {
+                    kind: ConfirmKind::PeerRemove,
+                    peer_id: id,
+                    peer_name: name,
+                }));
+                Task::none()
+            }
+            Message::PeerCode { id } => {
+                self.open_peer_code(&id);
+                Task::none()
+            }
+            Message::CodeEndpointChanged(value) => {
+                self.update_code_endpoint(value);
+                Task::none()
+            }
+            Message::Copy(text) => {
+                if text.is_empty() {
+                    return Task::none();
+                }
+                self.toast(t(self.lang, "Copied", "کپی شد"), ToastKind::Good);
+                iced::clipboard::write(text)
+            }
+            Message::OpenUrl(url) => {
+                if let Err(error) = open_with_system(&url) {
+                    self.toast(error, ToastKind::Bad);
+                }
+                Task::none()
+            }
+            Message::OpenBundle => {
+                let settings = Settings::load();
+                let state = State::load();
+                match engine::build_client_bundle(&settings, &state) {
+                    Ok(path) => {
+                        let parent = path.parent().unwrap_or(&path).to_path_buf();
+                        let _ = engine::open_folder(&parent);
+                        self.toast(
+                            t(
+                                self.lang,
+                                &format!("Client bundle ready: {}", parent.display()),
+                                &format!("بستهٔ کلاینت ساخته شد: {}", parent.display()),
+                            ),
+                            ToastKind::Good,
+                        );
+                    }
+                    Err(error) => self.toast(tr_core(self.lang, &error), ToastKind::Bad),
+                }
+                Task::none()
+            }
+            Message::JoinAction(action) => {
+                self.join_content.perform(action);
+                Task::none()
+            }
+            Message::JoinPickFile => {
+                let queue = self.queue.clone();
+                std::thread::spawn(move || {
+                    let result = pick_file("Choose dirin.conf", "Dirin config", &["conf", "txt"])
+                        .map(|path| {
+                            std::fs::read_to_string(&path)
+                                .map_err(|e| format!("Could not read the file: {e}"))
+                        })
+                        .transpose();
+                    if let Ok(mut guard) = queue.lock() {
+                        guard.push(Message::JoinFileLoaded(result));
+                    }
+                });
+                Task::none()
+            }
+            Message::JoinFileLoaded(result) => {
+                match result {
+                    Ok(Some(text)) => {
+                        self.join_content = text_editor::Content::with_text(text.trim());
+                        self.toast(
+                            t(
+                                self.lang,
+                                "File loaded — press Connect",
+                                "فایل خوانده شد؛ دکمهٔ «اتصال» را بزن",
+                            ),
+                            ToastKind::Good,
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(error) => self.toast(tr_core(self.lang, &error), ToastKind::Bad),
+                }
+                Task::none()
+            }
+            Message::JoinSubmit => {
+                let code = self.join_content.text();
+                self.start_guest_action(GuestAction::Join, code);
+                Task::none()
+            }
+            Message::GuestReconnect => {
+                self.start_guest_action(GuestAction::Reconnect, String::new());
+                Task::none()
+            }
+            Message::GuestChangeInput(value) => {
+                self.guest_change_input = value;
+                Task::none()
+            }
+            Message::EndpointInputChanged(value) => {
+                self.endpoint_input = value;
+                self.endpoint_dirty = true;
+                Task::none()
+            }
+            Message::EndpointApply => {
+                self.apply_endpoint();
+                Task::none()
+            }
+            Message::GuestLeave => {
+                self.modal = Some(Modal::Confirm(ConfirmModal {
+                    kind: ConfirmKind::GuestLeave,
+                    peer_id: String::new(),
+                    peer_name: String::new(),
+                }));
+                Task::none()
+            }
+            Message::GuestChange => {
+                let code = self.guest_change_input.trim().to_string();
+                if code.is_empty() {
+                    self.toast(
+                        t(
+                            self.lang,
+                            "Enter the new code or address",
+                            "کد یا آدرس تازه را وارد کن",
+                        ),
+                        ToastKind::Warn,
+                    );
+                    return Task::none();
+                }
+                self.guest_change_input.clear();
+                self.start_guest_action(GuestAction::Change, code);
+                Task::none()
+            }
+            Message::GuestDone { action, result } => {
+                self.busy = None;
+                match result {
+                    Ok(detail) => {
+                        let text = match action {
+                            GuestAction::Join | GuestAction::Reconnect => t(
+                                self.lang,
+                                &format!("Connected to {detail}"),
+                                &format!("به {detail} وصل شدی"),
+                            ),
+                            GuestAction::Leave => t(self.lang, "Disconnected", "اتصال قطع شد"),
+                            GuestAction::Change => t(
+                                self.lang,
+                                &format!("Host address changed to {detail} and reconnected"),
+                                &format!("آدرس میزبان روی {detail} تغییر کرد و دوباره وصل شد"),
+                            ),
+                        };
+                        self.toast(text, ToastKind::Good);
+                        if matches!(
+                            action,
+                            GuestAction::Join | GuestAction::Reconnect | GuestAction::Change
+                        ) {
+                            self.join_content = text_editor::Content::new();
+                        }
+                    }
+                    Err(error) => {
+                        let error = tr_core(self.lang, &error);
+                        self.toast(
+                            t(
+                                self.lang,
+                                &format!("Connection failed: {error}"),
+                                &format!("اتصال ناموفق بود: {error}"),
+                            ),
+                            ToastKind::Bad,
+                        );
+                    }
+                }
+                self.spawn_dash_refresh();
+                Task::none()
+            }
+            Message::FirewallProbe => {
+                if self.busy.is_some() {
+                    return Task::none();
+                }
+                self.busy = Some(t(
+                    self.lang,
+                    "Checking firewall (administrator prompt may appear)…",
+                    "در حال بررسی فایروال (ممکن است پنجرهٔ رمز مدیر بیاید)…",
+                ));
+                let queue = self.queue.clone();
+                std::thread::spawn(move || {
+                    let mut settings = Settings::load();
+                    let mut host_state = State::load();
+                    let snap = engine::snapshot(&mut settings, &mut host_state, true);
+                    let manager = hostops::firewall_manager();
+                    let message = Message::FirewallProbeDone {
+                        probe: snap.root,
+                        error: snap.root_error,
+                        manager,
+                    };
+                    if let Ok(mut guard) = queue.lock() {
+                        guard.push(message);
+                    }
+                });
+                Task::none()
+            }
+            Message::FirewallProbeDone {
+                probe,
+                error,
+                manager,
+            } => {
+                self.busy = None;
+                let ok = probe.is_some();
+                self.root_probe = probe.clone();
+                self.root_error = error.clone();
+                self.snap.root = probe;
+                self.snap.root_error = error.clone();
+                self.firewall_manager = manager;
+                if ok {
+                    self.toast(
+                        t(
+                            self.lang,
+                            "Firewall check completed",
+                            "بررسی فایروال انجام شد",
+                        ),
+                        ToastKind::Good,
+                    );
+                } else {
+                    let reason = tr_core(self.lang, &error);
+                    self.toast(
+                        t(
+                            self.lang,
+                            &format!("Firewall check failed: {reason}"),
+                            &format!("بررسی فایروال انجام نشد: {reason}"),
+                        ),
+                        ToastKind::Warn,
+                    );
+                }
+                Task::none()
+            }
+            Message::RouterOpen => {
+                if self.busy.is_some() {
+                    return Task::none();
+                }
+                self.busy = Some(t(self.lang, "Checking the router…", "در حال بررسی روتر…"));
+                let queue = self.queue.clone();
+                let public_ip = self.snap.public.ip.clone();
+                std::thread::spawn(move || {
+                    let settings = Settings::load();
+                    let port = settings.port;
+                    let result = router::open_port(port);
+                    let local = netinfo::local_net();
+                    let addr = if local.gateway.is_empty() {
+                        settings.router_address.clone()
+                    } else {
+                        local.gateway.clone()
+                    };
+                    let guess = router::RouterGuess {
+                        address: addr.clone(),
+                        brand: result.brand.clone(),
+                        model: result.model.clone(),
+                        login: result.login.clone(),
+                    };
+                    let guide = build_guide(&addr, port, &local, &guess, &public_ip);
+                    if let Ok(mut guard) = queue.lock() {
+                        guard.push(Message::RouterOpenDone(Box::new(RouterOpenOutcome {
+                            result,
+                            guide,
+                        })));
+                    }
+                });
+                Task::none()
+            }
+            Message::RouterOpenDone(outcome) => {
+                self.busy = None;
+                let RouterOpenOutcome { result, guide } = *outcome;
+                self.port_info = PortInfo {
+                    tried: true,
+                    opened: result.ok,
+                    method: result.method.clone(),
+                    router: result.router.clone(),
+                    reason: result.reason.clone(),
+                    detail: result.detail.clone(),
+                    steps: result.steps.clone(),
+                };
+                if result.ok {
+                    self.modal = None;
+                    self.toast(
+                        t(
+                            self.lang,
+                            &format!(
+                                "Port {} was opened on the router ({})",
+                                guide.port,
+                                if result.method.is_empty() {
+                                    "automatic".into()
+                                } else {
+                                    result.method.clone()
+                                }
+                            ),
+                            &format!(
+                                "پورت {} روی روتر باز شد ({})",
+                                guide.port,
+                                if result.method.is_empty() {
+                                    "خودکار".into()
+                                } else {
+                                    result.method.clone()
+                                }
+                            ),
+                        ),
+                        ToastKind::Good,
+                    );
+                } else {
+                    let reason = i18n::router_reason(self.lang, &result.reason);
+                    self.toast(
+                        t(
+                            self.lang,
+                            &format!("Automatic port opening failed: {reason}"),
+                            &format!("بازکردن خودکار پورت جواب نداد: {reason}"),
+                        ),
+                        ToastKind::Warn,
+                    );
+                    self.modal = Some(Modal::Guide(GuideModal {
+                        loading: false,
+                        failed_reason: result.reason.clone(),
+                        data: Some(guide),
+                    }));
+                }
+                self.spawn_dash_refresh();
+                Task::none()
+            }
+            Message::RouterGuide => {
+                self.modal = Some(Modal::Guide(GuideModal {
+                    loading: true,
+                    failed_reason: String::new(),
+                    data: None,
+                }));
+                let queue = self.queue.clone();
+                let public_ip = self.snap.public.ip.clone();
+                std::thread::spawn(move || {
+                    let settings = Settings::load();
+                    let local = netinfo::local_net();
+                    let addr = if local.gateway.is_empty() {
+                        settings.router_address.clone()
+                    } else {
+                        local.gateway.clone()
+                    };
+                    let guess = if addr.trim().is_empty() {
+                        router::RouterGuess::default()
+                    } else {
+                        router::probe_router(&addr, 3)
+                    };
+                    let guide = build_guide(&addr, settings.port, &local, &guess, &public_ip);
+                    if let Ok(mut guard) = queue.lock() {
+                        guard.push(Message::RouterGuideDone(Box::new(guide)));
+                    }
+                });
+                Task::none()
+            }
+            Message::RouterGuideDone(guide) => {
+                if let Some(Modal::Guide(modal)) = &mut self.modal {
+                    modal.loading = false;
+                    modal.data = Some(*guide);
+                }
+                Task::none()
+            }
+            Message::RouterCheck => {
+                if self.router_check_busy {
+                    return Task::none();
+                }
+                self.router_check_busy = true;
+                self.router_check = None;
+                let queue = self.queue.clone();
+                let public_ip = self.snap.public.ip.clone();
+                std::thread::spawn(move || {
+                    let settings = Settings::load();
+                    let check = router::check_router_config(settings.port, &public_ip);
+                    if let Ok(mut guard) = queue.lock() {
+                        guard.push(Message::RouterCheckDone(Box::new(check)));
+                    }
+                });
+                Task::none()
+            }
+            Message::RouterCheckDone(check) => {
+                self.router_check_busy = false;
+                let message = check.message.clone();
+                self.router_check = Some(*check);
+                self.toast(message, ToastKind::Info);
+                Task::none()
+            }
+            Message::CloseModal => {
+                self.modal = None;
+                Task::none()
+            }
+            Message::ConfirmAccept => {
+                let Some(Modal::Confirm(confirm)) = self.modal.take() else {
+                    return Task::none();
+                };
+                match confirm.kind {
+                    ConfirmKind::HostStop => {
+                        if self.busy.is_some() {
+                            return Task::none();
+                        }
+                        self.busy = Some(t(self.lang, "Stopping hosting…", "در حال توقف میزبانی…"));
+                        self.stop_messenger();
+                        let queue = self.queue.clone();
+                        std::thread::spawn(move || {
+                            let result = (|| -> Result<(bool, String), String> {
+                                let mut settings = Settings::load();
+                                let host_state = State::load();
+                                let result = engine::stop_hosting(&mut settings, &host_state);
+                                Ok((result.ok, result.error))
+                            })();
+                            if let Ok(mut guard) = queue.lock() {
+                                guard.push(Message::HostDone {
+                                    action: HostAction::Stop,
+                                    result,
+                                });
+                            }
+                        });
+                    }
+                    ConfirmKind::PeerRemove => {
+                        let mut state = State::load();
+                        if state.remove_peer(&confirm.peer_id) {
+                            state.save();
+                        }
+                        self.toast(
+                            t(
+                                self.lang,
+                                &format!("Removed {}", confirm.peer_name),
+                                &format!("{} حذف شد", confirm.peer_name),
+                            ),
+                            ToastKind::Good,
+                        );
+                        self.spawn_dash_refresh();
+                    }
+                    ConfirmKind::GuestLeave => {
+                        if self.busy.is_some() {
+                            return Task::none();
+                        }
+                        self.busy = Some(t(self.lang, "Disconnecting…", "در حال قطع اتصال…"));
+                        self.stop_messenger();
+                        let queue = self.queue.clone();
+                        std::thread::spawn(move || {
+                            let result = guest::stop_tunnel().map(|_| String::new());
+                            if let Ok(mut guard) = queue.lock() {
+                                guard.push(Message::GuestDone {
+                                    action: GuestAction::Leave,
+                                    result,
+                                });
+                            }
+                        });
+                    }
+                }
+                Task::none()
+            }
+            Message::SettingsField { key, value } => {
+                self.settings_dirty = true;
+                let draft = &mut self.settings_draft;
+                match key {
+                    SettingKey::Interface => draft.interface = value,
+                    SettingKey::Port => draft.port = value,
+                    SettingKey::Subnet => draft.subnet = value,
+                    SettingKey::HostIp => draft.host_ip = value,
+                    SettingKey::Mtu => draft.mtu = value,
+                    SettingKey::Keepalive => draft.keepalive = value,
+                    SettingKey::Dns => draft.dns = value,
+                    SettingKey::PeerName => draft.peer_name = value,
+                    SettingKey::MessengerPort => draft.messenger_port = value,
+                    SettingKey::RouterAddress => draft.router_address = value,
+                    SettingKey::RouterUsername => draft.router_username = value,
+                    SettingKey::RouterWanInterface => draft.router_wan_interface = value,
+                    SettingKey::RouterPassword => draft.router_password = value,
+                    SettingKey::Interval => draft.interval = value,
+                }
+                Task::none()
+            }
+            Message::SettingsToggle { key, value } => {
+                self.settings_dirty = true;
+                let draft = &mut self.settings_draft;
+                match key {
+                    BoolKey::ShareLan => draft.share_lan = value,
+                    BoolKey::RouteAll => draft.route_all = value,
+                    BoolKey::MessengerEnabled => draft.messenger_enabled = value,
+                    BoolKey::MessengerNotify => draft.messenger_notify = value,
+                    BoolKey::ManageRouter => draft.manage_router = value,
+                    BoolKey::ClearRouterPassword => draft.clear_router_password = value,
+                }
+                Task::none()
+            }
+            Message::SettingsTheme(mode) => {
+                self.settings_draft.theme = mode;
+                self.theme_mode = mode;
+                self.settings.theme = mode.as_setting().into();
+                self.settings.save();
+                Task::none()
+            }
+            Message::SettingsLanguage(lang) => {
+                self.settings_draft.language = lang;
+                self.lang = lang;
+                self.settings.language = lang.as_setting().into();
+                self.settings.save();
+                Task::none()
+            }
+            Message::SettingsSave => {
+                self.save_settings();
+                Task::none()
+            }
+            Message::SettingsReset => {
+                self.settings_dirty = false;
+                self.settings_draft = SettingsDraft::from_settings(&self.settings);
+                self.toast(
+                    t(self.lang, "Changes discarded", "تغییرات لغو شد"),
+                    ToastKind::Info,
+                );
+                Task::none()
+            }
+            Message::MessengerStart => {
+                self.spawn_messenger_start();
+                Task::none()
+            }
+            Message::MessengerStop => {
+                self.stop_messenger();
+                self.toast(
+                    t(self.lang, "Messenger stopped", "پیام‌رسان متوقف شد"),
+                    ToastKind::Info,
+                );
+                Task::none()
+            }
+            Message::MessengerStarted(result) => {
+                self.messenger_starting = false;
+                match result {
+                    Ok(()) => {
+                        self.refresh_messenger_data();
+                        self.toast(
+                            t(self.lang, "Messenger is running", "پیام‌رسان فعال شد"),
+                            ToastKind::Good,
+                        );
+                    }
+                    Err(error) => {
+                        self.toast(
+                            t(
+                                self.lang,
+                                &format!("Messenger could not start: {error}"),
+                                &format!("پیام‌رسان شروع نشد: {error}"),
+                            ),
+                            ToastKind::Bad,
+                        );
+                    }
+                }
+                Task::none()
+            }
+            Message::MessengerStopped => {
+                self.messenger_running = false;
+                Task::none()
+            }
+            Message::MessengerEvent(event) => {
+                self.handle_messenger_event(event);
+                Task::none()
+            }
+            Message::ChatInputChanged(value) => {
+                self.chat_input = value;
+                Task::none()
+            }
+            Message::ChatSend => {
+                let text = self.chat_input.trim().to_string();
+                if text.is_empty() {
+                    return Task::none();
+                }
+                let Some(m) = self.messenger() else {
+                    self.toast(
+                        t(self.lang, "Messenger is not running", "پیام‌رسان فعال نیست"),
+                        ToastKind::Warn,
+                    );
+                    return Task::none();
+                };
+                match m.send_text(&text) {
+                    Ok(message) => {
+                        self.chat_input.clear();
+                        if !self.history.iter().any(|m| m.id == message.id) {
+                            self.history.push(message);
+                        }
+                    }
+                    Err(error) => {
+                        self.toast(
+                            t(
+                                self.lang,
+                                &format!("Could not send: {error}"),
+                                &format!("ارسال نشد: {error}"),
+                            ),
+                            ToastKind::Bad,
+                        );
+                    }
+                }
+                Task::none()
+            }
+            Message::SelectTarget(target) => {
+                self.selected_target = target;
+                Task::none()
+            }
+            Message::StartCall => {
+                let Some(target) = self.target_contact() else {
+                    self.toast(
+                        t(
+                            self.lang,
+                            "Pick a device from the contacts list first",
+                            "اول یک دستگاه را از فهرست مخاطبان انتخاب کن",
+                        ),
+                        ToastKind::Warn,
+                    );
+                    return Task::none();
+                };
+                let Some(m) = self.messenger() else {
+                    self.toast(
+                        t(self.lang, "Messenger is not running", "پیام‌رسان فعال نیست"),
+                        ToastKind::Warn,
+                    );
+                    return Task::none();
+                };
+                let target_key = target.public.clone();
+                let target_name = target.name.clone();
+                match m.start_call(target_key.clone()) {
+                    Ok(id) => {
+                        self.outgoing_call_id = Some(id.clone());
+                        self.call = Some(CallView {
+                            id,
+                            peer: target_key,
+                            peer_name: target_name,
+                            outgoing: true,
+                            state: "ringing".into(),
+                            started_at: None,
+                            detail: String::new(),
+                        });
+                    }
+                    Err(error) => self.toast(
+                        t(
+                            self.lang,
+                            &format!("Could not start call: {error}"),
+                            &format!("تماس شروع نشد: {error}"),
+                        ),
+                        ToastKind::Bad,
+                    ),
+                }
+                Task::none()
+            }
+            Message::AcceptCall(id) => {
+                if let Some(m) = self.messenger() {
+                    if let Err(error) = m.accept_call(&id) {
+                        self.toast(
+                            t(
+                                self.lang,
+                                &format!("Could not answer call: {error}"),
+                                &format!("پاسخ به تماس ناموفق بود: {error}"),
+                            ),
+                            ToastKind::Bad,
+                        );
+                    }
+                }
+                Task::none()
+            }
+            Message::DeclineCall(id) => {
+                if let Some(m) = self.messenger() {
+                    let _ = m.decline_call(&id, "declined");
+                }
+                if self.call.as_ref().map(|c| c.id == id).unwrap_or(false) {
+                    self.call = None;
+                }
+                Task::none()
+            }
+            Message::EndCall(id) => {
+                if let Some(m) = self.messenger() {
+                    let _ = m.end_call(&id, "ended");
+                }
+                if self.call.as_ref().map(|c| c.id == id).unwrap_or(false) {
+                    self.call = None;
+                }
+                Task::none()
+            }
+            Message::StartScreen => {
+                let Some(target) = self.target_contact() else {
+                    self.toast(
+                        t(
+                            self.lang,
+                            "Pick a device from the contacts list first",
+                            "اول یک دستگاه را از فهرست مخاطبان انتخاب کن",
+                        ),
+                        ToastKind::Warn,
+                    );
+                    return Task::none();
+                };
+                let Some(m) = self.messenger() else {
+                    self.toast(
+                        t(self.lang, "Messenger is not running", "پیام‌رسان فعال نیست"),
+                        ToastKind::Warn,
+                    );
+                    return Task::none();
+                };
+                let target_key = target.public.clone();
+                let target_name = target.name.clone();
+                match m.start_screen(target_key.clone()) {
+                    Ok(id) => {
+                        self.outgoing_screen_id = Some(id.clone());
+                        self.screen = Some(ScreenView {
+                            id,
+                            peer: target_key,
+                            peer_name: target_name,
+                            outgoing: true,
+                            state: "ringing".into(),
+                            detail: String::new(),
+                        });
+                    }
+                    Err(error) => self.toast(
+                        t(
+                            self.lang,
+                            &format!("Could not share screen: {error}"),
+                            &format!("اشتراک صفحه شروع نشد: {error}"),
+                        ),
+                        ToastKind::Bad,
+                    ),
+                }
+                Task::none()
+            }
+            Message::AcceptScreen(id) => {
+                if let Some(m) = self.messenger() {
+                    if let Err(error) = m.accept_screen(&id) {
+                        self.toast(
+                            t(
+                                self.lang,
+                                &format!("Could not view screen: {error}"),
+                                &format!("پذیرش اشتراک صفحه ناموفق بود: {error}"),
+                            ),
+                            ToastKind::Bad,
+                        );
+                    }
+                }
+                Task::none()
+            }
+            Message::DeclineScreen(id) => {
+                if let Some(m) = self.messenger() {
+                    let _ = m.decline_screen(&id, "declined");
+                }
+                if self.screen.as_ref().map(|s| s.id == id).unwrap_or(false) {
+                    self.screen = None;
+                    self.screen_frame = None;
+                }
+                Task::none()
+            }
+            Message::StopScreen(id) => {
+                if let Some(m) = self.messenger() {
+                    if m.stop_screen(&id, "stopped").is_err() {
+                        let _ = m.decline_screen(&id, "stopped");
+                    }
+                }
+                if self.screen.as_ref().map(|s| s.id == id).unwrap_or(false) {
+                    self.screen = None;
+                    self.screen_frame = None;
+                }
+                Task::none()
+            }
+            Message::PickFile => {
+                let Some(m) = self.messenger() else {
+                    self.toast(
+                        t(self.lang, "Messenger is not running", "پیام‌رسان فعال نیست"),
+                        ToastKind::Warn,
+                    );
+                    return Task::none();
+                };
+                let target = if self.selected_target == "all" {
+                    None
+                } else {
+                    Some(self.selected_target.clone())
+                };
+                let queue = self.queue.clone();
+                std::thread::spawn(move || {
+                    let picked = pick_file("Choose a file to send", "All files", &[]);
+                    let Some(path) = picked else {
+                        return;
+                    };
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "file".into());
+                    let result = (|| -> Result<String, String> {
+                        let data = std::fs::read(&path)
+                            .map_err(|e| format!("Could not read file: {e}"))?;
+                        if data.len() > 150 * 1024 * 1024 {
+                            return Err("Files are limited to 150 MB".into());
+                        }
+                        m.send_file(target, name, data)
+                    })();
+                    if let Ok(mut guard) = queue.lock() {
+                        guard.push(Message::FileSendDone(result));
+                    }
+                });
+                Task::none()
+            }
+            Message::FileSendDone(result) => {
+                match result {
+                    Ok(id) => {
+                        self.file_progress.insert(
+                            id.clone(),
+                            FileProg {
+                                id,
+                                from: self.self_public.clone(),
+                                name: String::new(),
+                                sent: 0,
+                                total: 0,
+                            },
+                        );
+                    }
+                    Err(error) => self.toast(
+                        t(
+                            self.lang,
+                            &format!("Could not send file: {error}"),
+                            &format!("ارسال فایل ناموفق بود: {error}"),
+                        ),
+                        ToastKind::Bad,
+                    ),
+                }
+                Task::none()
+            }
+            Message::OpenReceived => {
+                let dir = paths::received_files_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = engine::open_folder(&dir);
+                self.toast(
+                    t(
+                        self.lang,
+                        &format!("Received folder: {}", dir.display()),
+                        &format!("پوشهٔ دریافتی‌ها: {}", dir.display()),
+                    ),
+                    ToastKind::Info,
+                );
+                Task::none()
+            }
+        }
+    }
+
+    fn target_contact(&self) -> Option<&Contact> {
+        if self.selected_target == "all" {
+            return None;
+        }
+        self.contacts
+            .iter()
+            .find(|c| c.public == self.selected_target)
+    }
+
+    fn start_guest_action(&mut self, action: GuestAction, code: String) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some(match action {
+            GuestAction::Join | GuestAction::Reconnect => {
+                t(self.lang, "Connecting…", "در حال اتصال…")
+            }
+            GuestAction::Leave => t(self.lang, "Disconnecting…", "در حال قطع اتصال…"),
+            GuestAction::Change => t(
+                self.lang,
+                "Updating host address…",
+                "در حال تغییر آدرس میزبان…",
+            ),
+        });
+        self.stop_messenger();
+        let queue = self.queue.clone();
+        std::thread::spawn(move || {
+            let result = match action {
+                GuestAction::Join | GuestAction::Reconnect => guest_join_worker(code),
+                GuestAction::Leave => guest::stop_tunnel().map(|_| String::new()),
+                GuestAction::Change => guest_change_worker(code),
+            };
+            if let Ok(mut guard) = queue.lock() {
+                guard.push(Message::GuestDone { action, result });
+            }
+        });
+    }
 }
 
-#[tauri::command]
-async fn guest_leave(state: tauri::State<'_, AppState>) -> Result<Value, String> {
-    stop_messenger_state(&state);
-    tauri::async_runtime::spawn_blocking(|| {
-        guest::stop_tunnel()?;
-        Ok(json!({"ok": true}))
-    })
-    .await
-    .map_err(|e| format!("leave task failed: {e}"))?
+impl Default for App {
+    fn default() -> Self {
+        App::new()
+    }
 }
 
-#[tauri::command]
-async fn guest_change_address(
-    state: tauri::State<'_, AppState>,
-    code: String,
-) -> Result<Value, String> {
-    stop_messenger_state(&state);
-    tauri::async_runtime::spawn_blocking(move || {
+fn guest_join_worker(code: String) -> Result<String, String> {
+    let input = code.trim().to_string();
+    let text = if input.is_empty() {
         let saved = guest::load_saved_config();
         if saved.trim().is_empty() {
-            return Err("There is no saved guest config yet".into());
+            return Err("Paste a D2 code or dirin.conf first".into());
         }
-        let mut profile = guest::load_profile();
-        let input = code.trim();
-        if input.is_empty() {
-            return Err("Enter the new D1/D2 code or address".into());
-        }
-        let parsed = guest::parse_input(input, &profile.host_public, 0);
+        saved
+    } else {
+        let parsed = guest::parse_input(&input, "", 0);
         if !parsed.ok {
             return Err(if parsed.error.is_empty() {
                 "Could not read that code".into()
@@ -617,488 +2474,196 @@ async fn guest_change_address(
                 parsed.error
             });
         }
-        if parsed.endpoint.trim().is_empty() {
-            return Err("The new address is empty".into());
+        if parsed.text.trim().is_empty() {
+            return Err("That code only carries the address. Use a D2 code or dirin.conf".into());
         }
-        let updated = guest::update_endpoint(&saved, &parsed.endpoint, parsed.port);
-        let info = guest::inspect_config(&updated);
-        if !info.ok {
-            return Err(info.error);
-        }
-        profile.endpoint = info.endpoint.clone();
-        profile.port = info.port;
-        profile.code = input.to_string();
-        profile.saved_at = now_secs();
-        guest::save_profile(&profile)?;
-        guest::save_saved_config(&updated)?;
-        guest::install_config(&updated)?;
-        Ok(json!({
-            "ok": true,
-            "endpoint": profile.endpoint,
-            "port": profile.port,
-            "guest": guest_json(&profile),
-        }))
-    })
-    .await
-    .map_err(|e| format!("address task failed: {e}"))?
-}
-
-#[tauri::command]
-async fn diagnose(state: tauri::State<'_, AppState>) -> Result<Value, String> {
-    let port_info = state.port_info.lock().map(|g| g.clone()).unwrap_or_default();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut settings = Settings::load();
-        let mut host_state = State::load();
-        let snap = engine::snapshot(&mut settings, &mut host_state, false);
-        let checks = diagnose::checks(&settings, &host_state, &snap, &port_info);
-        let (headline, detail) = diagnose::headline(&checks);
-        Ok(json!({
-            "headline": headline,
-            "detail": detail,
-            "checks": checks,
-            "tunnel_up": snap.tunnel_up,
-            "public_ip": snap.public.ip,
-            "cgnat": snap.cgnat,
-            "local": snap.local,
-            "code": snap.code,
-        }))
-    })
-    .await
-    .map_err(|e| format!("diagnose task failed: {e}"))?
-}
-
-#[tauri::command]
-async fn probe_firewall(state: tauri::State<'_, AppState>) -> Result<Value, String> {
-    let (probe, error, manager) = tauri::async_runtime::spawn_blocking(|| {
-        let mut settings = Settings::load();
-        let mut host_state = State::load();
-        let snap = engine::snapshot(&mut settings, &mut host_state, true);
-        let probe = snap.root.and_then(|p| serde_json::to_value(p).ok());
-        (probe, snap.root_error, hostops::firewall_manager())
-    })
-    .await
-    .map_err(|e| format!("firewall task failed: {e}"))?;
-    if let Ok(mut guard) = state.root_probe.lock() {
-        *guard = probe.clone();
-    }
-    if let Ok(mut guard) = state.root_error.lock() {
-        *guard = error.clone();
-    }
-    Ok(json!({
-        "probe": probe,
-        "error": error,
-        "manager": manager,
-    }))
-}
-
-fn router_guide_json(
-    address: &str,
-    port: u16,
-    local: &netinfo::LocalNet,
-    guess: &router::RouterGuess,
-) -> Value {
-    let ip = if local.ip.is_empty() || local.ip == "0.0.0.0" {
-        "192.168.1.100".to_string()
-    } else {
-        local.ip.clone()
+        parsed.text
     };
-    json!({
-        "address": address,
-        "port": port,
-        "protocol": "UDP",
-        "local_ip": ip,
-        "mac": local.mac,
-        "gateway": local.gateway,
-        "brand": guess.brand,
-        "model": guess.model,
-        "login": guess.login,
-        "page_url": format!("http://{address}/"),
-        "steps": router::guide_steps(address, port, &ip),
-    })
-}
-
-#[tauri::command]
-async fn router_open_port(
-    state: tauri::State<'_, AppState>,
-    port: Option<u16>,
-) -> Result<Value, String> {
-    let settings = Settings::load();
-    let target_port = port.unwrap_or(settings.port);
-    let result = tauri::async_runtime::spawn_blocking(move || router::open_port(target_port))
-        .await
-        .map_err(|e| format!("router task failed: {e}"))?;
-    let info = PortInfo {
-        tried: true,
-        opened: result.ok,
-        method: result.method.clone(),
-        router: result.router.clone(),
-        reason: result.reason.clone(),
-        detail: result.detail.clone(),
-        steps: result.steps.clone(),
-    };
-    if let Ok(mut guard) = state.port_info.lock() {
-        *guard = info;
-    }
-    let local = netinfo::local_net();
-    let addr = if local.gateway.is_empty() {
-        settings.router_address.clone()
-    } else {
-        local.gateway.clone()
-    };
-    let guess = router::RouterGuess {
-        address: addr.clone(),
-        brand: result.brand.clone(),
-        model: result.model.clone(),
-        login: result.login.clone(),
-    };
-    let guide = router_guide_json(&addr, target_port, &local, &guess);
-    let steps = if result.steps.is_empty() {
-        guide
-            .get("steps")
-            .cloned()
-            .unwrap_or_else(|| json!([]))
-    } else {
-        json!(result.steps.clone())
-    };
-    Ok(json!({
-        "ok": result.ok,
-        "method": result.method,
-        "router": result.router,
-        "brand": result.brand,
-        "model": result.model,
-        "login": result.login,
-        "external_ip": result.external_ip,
-        "reason": result.reason,
-        "detail": result.detail,
-        "steps": steps,
-        "port": target_port,
-        "guide": guide,
-    }))
-}
-
-#[tauri::command]
-async fn router_guide(address: Option<String>, port: Option<u16>) -> Result<Value, String> {
-    let settings = Settings::load();
-    let local = netinfo::local_net();
-    let addr = address
-        .filter(|a| !a.trim().is_empty())
-        .unwrap_or_else(|| {
-            if local.gateway.is_empty() {
-                settings.router_address.clone()
-            } else {
-                local.gateway.clone()
-            }
+    let info = guest::inspect_config(&text);
+    if !info.ok {
+        return Err(if info.error.is_empty() {
+            "The config is missing a key or address".into()
+        } else {
+            info.error
         });
-    let target_port = port.unwrap_or(settings.port);
-    let guess = if addr.trim().is_empty() {
-        router::RouterGuess::default()
-    } else {
-        let probe_addr = addr.clone();
-        tauri::async_runtime::spawn_blocking(move || router::probe_router(&probe_addr, 3))
-            .await
-            .map_err(|e| format!("router probe failed: {e}"))?
+    }
+    let values = guest::read_config(&text);
+    let profile = GuestProfile {
+        endpoint: info.endpoint.clone(),
+        port: info.port,
+        host_public: values.get("public_key").cloned().unwrap_or_default(),
+        allowed: values.get("allowed_ips").cloned().unwrap_or_default(),
+        subnet: guest::subnet_of(values.get("address").map(|s| s.as_str()).unwrap_or("")),
+        host_name: values.get("comment").cloned().unwrap_or_default(),
+        interface: GUEST_IFACE.into(),
+        code: input.clone(),
+        saved_at: netinfo::now(),
+        source: if input.is_empty() {
+            "saved".into()
+        } else {
+            info.source.clone()
+        },
     };
-    Ok(router_guide_json(&addr, target_port, &local, &guess))
+    guest::save_profile(&profile)?;
+    guest::save_saved_config(&text)?;
+    guest::install_config(&text)?;
+    Ok(format!("{}:{}", profile.endpoint, profile.port))
 }
 
-#[tauri::command]
-fn open_url(url: String) -> Result<(), String> {
-    let trimmed = url.trim();
+fn guest_change_worker(code: String) -> Result<String, String> {
+    let saved = guest::load_saved_config();
+    if saved.trim().is_empty() {
+        return Err("There is no saved guest config yet".into());
+    }
+    let mut profile = guest::load_profile();
+    let input = code.trim();
+    if input.is_empty() {
+        return Err("Enter the new D1/D2 code or address".into());
+    }
+    let parsed = guest::parse_input(input, &profile.host_public, 0);
+    if !parsed.ok {
+        return Err(if parsed.error.is_empty() {
+            "Could not read that code".into()
+        } else {
+            parsed.error
+        });
+    }
+    if parsed.endpoint.trim().is_empty() {
+        return Err("The new address is empty".into());
+    }
+    let updated = guest::update_endpoint(&saved, &parsed.endpoint, parsed.port);
+    let info = guest::inspect_config(&updated);
+    if !info.ok {
+        return Err(info.error);
+    }
+    profile.endpoint = info.endpoint.clone();
+    profile.port = info.port;
+    profile.code = input.to_string();
+    profile.saved_at = netinfo::now();
+    guest::save_profile(&profile)?;
+    guest::save_saved_config(&updated)?;
+    guest::install_config(&updated)?;
+    Ok(format!("{}:{}", profile.endpoint, profile.port))
+}
+
+fn open_with_system(target: &str) -> Result<(), String> {
+    let trimmed = target.trim();
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
         return Err("Only web links can be opened".into());
     }
-    open_with_system(trimmed)
-}
-
-#[tauri::command]
-fn open_received_folder() -> Result<Value, String> {
-    let dir = paths::received_files_dir();
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let _ = engine::open_folder(&dir);
-    Ok(json!({"ok": true, "path": dir.to_string_lossy()}))
-}
-
-#[tauri::command]
-fn copy_text(text: String) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use std::io::Write;
-        let mut child = Command::new("clip")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        if let Some(stdin) = child.stdin.as_mut() {
-            stdin.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-        }
-        let status = child.wait().map_err(|e| e.to_string())?;
-        if status.success() {
-            return Ok(());
-        }
-        return Err("clipboard copy failed".into());
+    let status = if cfg!(windows) {
+        Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .status()
+            .map_err(|e| e.to_string())?
+    } else if cfg!(target_os = "macos") {
+        Command::new("open")
+            .arg(trimmed)
+            .status()
+            .map_err(|e| e.to_string())?
+    } else {
+        Command::new("xdg-open")
+            .arg(trimmed)
+            .status()
+            .map_err(|e| e.to_string())?
+    };
+    if status.success() {
+        Ok(())
+    } else {
+        Err("The system could not open the link".into())
     }
-    #[cfg(not(windows))]
+}
+
+fn pick_file(title: &str, filter_name: &str, extensions: &[&str]) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
     {
-        use std::io::Write;
-        let candidates: Vec<(&str, Vec<&str>)> = if std::env::var("WAYLAND_DISPLAY")
-            .map(|v| !v.is_empty())
-            .unwrap_or(false)
-        {
-            vec![("wl-copy", vec![]), ("xclip", vec!["-selection", "clipboard"]), ("xsel", vec!["-ib"])]
-        } else {
-            vec![("xclip", vec!["-selection", "clipboard"]), ("xsel", vec!["-ib"]), ("wl-copy", vec![])]
-        };
-        for (cmd, args) in candidates {
-            let Ok(mut child) = Command::new(cmd)
-                .args(&args)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-            else {
-                continue;
-            };
-            if let Some(stdin) = child.stdin.as_mut() {
-                let _ = stdin.write_all(text.as_bytes());
+        let mut cmd = Command::new("zenity");
+        cmd.arg("--file-selection").arg(format!("--title={title}"));
+        if !extensions.is_empty() {
+            let patterns: Vec<String> = extensions.iter().map(|e| format!("*.{e}")).collect();
+            cmd.arg(format!(
+                "--file-filter={filter_name} | {}",
+                patterns.join(" ")
+            ));
+        }
+        if let Ok(output) = cmd.output() {
+            if output.status.success() {
+                let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !path.is_empty() {
+                    return Some(PathBuf::from(path));
+                }
+                return None;
             }
-            if let Ok(status) = child.wait() {
-                if status.success() {
-                    return Ok(());
+        }
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        let mut kdialog = Command::new("kdialog");
+        kdialog.arg("--getopenfilename").arg(home);
+        if let Ok(output) = kdialog.output() {
+            if output.status.success() {
+                let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !path.is_empty() {
+                    return Some(PathBuf::from(path));
+                }
+                return None;
+            }
+        }
+    }
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    if !extensions.is_empty() {
+        dialog = dialog.add_filter(filter_name, extensions);
+    }
+    dialog.pick_file()
+}
+
+fn queue_stream() -> impl futures::Stream<Item = Message> {
+    futures::stream::unfold(
+        (global_queue(), VecDeque::<Message>::new()),
+        |(queue, mut pending)| async move {
+            loop {
+                if let Some(message) = pending.pop_front() {
+                    return Some((message, (queue, pending)));
+                }
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                if let Ok(mut guard) = queue.lock() {
+                    pending.extend(guard.drain(..));
                 }
             }
-        }
-        Err("No clipboard tool found (install wl-clipboard or xclip)".into())
-    }
+        },
+    )
 }
 
-#[tauri::command]
-fn messenger_start(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<Value, String> {
-    start_messenger_internal(&app, &state)
+pub fn subscription(app: &App) -> Subscription<Message> {
+    let active = app.loading
+        || app.busy.is_some()
+        || app.refreshing
+        || app.toast.is_some()
+        || app.messenger_running
+        || app.messenger_starting
+        || app.router_check_busy;
+    let interval = if active { 250 } else { 5000 };
+    Subscription::batch([
+        Subscription::run(queue_stream),
+        iced::time::every(Duration::from_millis(interval)).map(|_| Message::Tick),
+    ])
 }
 
-#[tauri::command]
-fn messenger_stop(state: tauri::State<'_, AppState>) -> Value {
-    stop_messenger_state(&state);
-    json!({"ok": true})
+fn window_icon() -> Option<iced::window::Icon> {
+    let bytes = include_bytes!("../../../packaging/icons/dirin-128.png");
+    let decoded = ::image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (width, height) = decoded.dimensions();
+    iced::window::icon::from_rgba(decoded.into_raw(), width, height).ok()
 }
 
-#[tauri::command]
-fn messenger_status(state: tauri::State<'_, AppState>, limit: Option<usize>) -> Value {
-    messenger_status_json(&state, limit.unwrap_or(200))
-}
-
-#[tauri::command]
-fn messenger_send(state: tauri::State<'_, AppState>, text: String) -> Result<Value, String> {
-    let messenger = state
-        .messenger
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .ok_or_else(|| "Messenger is not running".to_string())?;
-    let message = messenger.send_text(&text)?;
-    Ok(json!({"ok": true, "message": message}))
-}
-
-#[tauri::command]
-fn messenger_send_file(
-    state: tauri::State<'_, AppState>,
-    name: String,
-    data_base64: String,
-    to: Option<String>,
-) -> Result<Value, String> {
-    let messenger = state
-        .messenger
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .ok_or_else(|| "Messenger is not running".to_string())?;
-    let cleaned: String = data_base64
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    let data = base64::engine::general_purpose::STANDARD
-        .decode(cleaned.as_bytes())
-        .map_err(|e| format!("bad file data: {e}"))?;
-    if data.len() > 150 * 1024 * 1024 {
-        return Err("Files are limited to 150 MB".into());
-    }
-    let id = messenger.send_file(to, name, data)?;
-    Ok(json!({"ok": true, "id": id}))
-}
-
-#[tauri::command]
-fn messenger_history(state: tauri::State<'_, AppState>, limit: Option<usize>) -> Value {
-    let limit = limit.unwrap_or(200);
-    let history = state
-        .messenger
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .map(|m| {
-            let mut h = m.history();
-            if h.len() > limit {
-                h = h.split_off(h.len() - limit);
-            }
-            h
+fn main() -> iced::Result {
+    iced::application(App::new, App::handle, views::view)
+        .title("Dirin")
+        .theme(|app: &App| app.theme_mode.iced_theme())
+        .window(iced::window::Settings {
+            size: iced::Size::new(1220.0, 800.0),
+            min_size: Some(iced::Size::new(980.0, 660.0)),
+            icon: window_icon(),
+            ..Default::default()
         })
-        .unwrap_or_default();
-    json!({"history": history})
-}
-
-#[tauri::command]
-fn messenger_start_call(
-    state: tauri::State<'_, AppState>,
-    to: String,
-) -> Result<Value, String> {
-    let messenger = state
-        .messenger
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .ok_or_else(|| "Messenger is not running".to_string())?;
-    let id = messenger.start_call(to)?;
-    Ok(json!({"ok": true, "id": id}))
-}
-
-#[tauri::command]
-fn messenger_call_accept(state: tauri::State<'_, AppState>, id: String) -> Result<Value, String> {
-    let messenger = state
-        .messenger
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .ok_or_else(|| "Messenger is not running".to_string())?;
-    messenger.accept_call(&id)?;
-    Ok(json!({"ok": true}))
-}
-
-#[tauri::command]
-fn messenger_call_decline(
-    state: tauri::State<'_, AppState>,
-    id: String,
-    reason: Option<String>,
-) -> Result<Value, String> {
-    let messenger = state
-        .messenger
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .ok_or_else(|| "Messenger is not running".to_string())?;
-    messenger.decline_call(&id, &reason.unwrap_or_else(|| "declined".into()))?;
-    Ok(json!({"ok": true}))
-}
-
-#[tauri::command]
-fn messenger_call_end(
-    state: tauri::State<'_, AppState>,
-    id: String,
-    reason: Option<String>,
-) -> Result<Value, String> {
-    let messenger = state
-        .messenger
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .ok_or_else(|| "Messenger is not running".to_string())?;
-    messenger.end_call(&id, &reason.unwrap_or_else(|| "ended".into()))?;
-    Ok(json!({"ok": true}))
-}
-
-#[tauri::command]
-fn messenger_start_screen(
-    state: tauri::State<'_, AppState>,
-    to: String,
-) -> Result<Value, String> {
-    let messenger = state
-        .messenger
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .ok_or_else(|| "Messenger is not running".to_string())?;
-    let id = messenger.start_screen(to)?;
-    Ok(json!({"ok": true, "id": id}))
-}
-
-#[tauri::command]
-fn messenger_screen_accept(state: tauri::State<'_, AppState>, id: String) -> Result<Value, String> {
-    let messenger = state
-        .messenger
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .ok_or_else(|| "Messenger is not running".to_string())?;
-    messenger.accept_screen(&id)?;
-    Ok(json!({"ok": true}))
-}
-
-#[tauri::command]
-fn messenger_screen_stop(
-    state: tauri::State<'_, AppState>,
-    id: String,
-    reason: Option<String>,
-) -> Result<Value, String> {
-    let messenger = state
-        .messenger
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .ok_or_else(|| "Messenger is not running".to_string())?;
-    let reason = reason.unwrap_or_else(|| "stopped".into());
-    if messenger.stop_screen(&id, &reason).is_err() {
-        messenger.decline_screen(&id, &reason)?;
-    }
-    Ok(json!({"ok": true}))
-}
-
-fn main() {
-    tauri::Builder::default()
-        .manage(AppState::default())
-        .setup(|app| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_title("Dirin — شبکه‌ی خودت، از هر جا");
-            }
-            std::thread::spawn(|| {
-                let _ = hostops::firewall_manager();
-            });
-            Ok(())
-        })
-        .invoke_handler(tauri::generate_handler![
-            app_info,
-            load_dashboard,
-            save_settings,
-            host_start,
-            host_stop,
-            peer_add,
-            peer_remove,
-            peer_toggle,
-            peer_code,
-            open_client_bundle,
-            guest_join,
-            guest_leave,
-            guest_change_address,
-            diagnose,
-            probe_firewall,
-            router_open_port,
-            router_guide,
-            open_url,
-            open_received_folder,
-            copy_text,
-            messenger_start,
-            messenger_stop,
-            messenger_status,
-            messenger_send,
-            messenger_send_file,
-            messenger_history,
-            messenger_start_call,
-            messenger_call_accept,
-            messenger_call_decline,
-            messenger_call_end,
-            messenger_start_screen,
-            messenger_screen_accept,
-            messenger_screen_stop,
-        ])
-        .run(tauri::generate_context!())
-        .expect("error while running Dirin");
+        .subscription(subscription)
+        .run()
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the installable .deb for Dirin (Rust + Tauri). Run from the project root.
+# Build the installable .deb for Dirin (Rust core + native Rust iced UI). Run from the project root.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -104,16 +104,17 @@ Version: $VERSION
 Section: net
 Priority: optional
 Architecture: $ARCH
-Depends: libwebkit2gtk-4.1-0, libgtk-3-0, libsoup-3.0-0, wireguard-tools, iproute2, pkexec | policykit-1
-Recommends: firewalld | ufw | nftables | iptables, xdg-utils, grim | imagemagick, pipewire-bin | pulseaudio-utils | alsa-utils, wl-clipboard | xclip
+Depends: wireguard-tools, iproute2, pkexec | policykit-1
+Recommends: firewalld | ufw | nftables | iptables, xdg-utils, zenity | kdialog, grim | imagemagick, pipewire-bin | pulseaudio-utils | alsa-utils, wl-clipboard | xclip
 Suggests: network-manager
 Maintainer: PersianBearStudio <persianbearstudio@users.noreply.github.com>
 Installed-Size: $SIZE
 Homepage: https://github.com/PersianBearStudio/dirin
 Description: Dirin - your own home network from anywhere
  A self-hosted WireGuard tunnel and full messenger (text, files, voice
- calls, screen sharing) with one modern Rust/Tauri UI on Linux and
- Windows. It also ships an MCP server for AI agents (dirin-mcp) and can
+ calls, screen sharing) with a native Rust UI on Linux and Windows (no
+ WebView or browser engine). It also ships an MCP server for AI agents
+ (dirin-mcp) and can
  configure the router port forward automatically when the router
  supports UPnP or NAT-PMP.
 CONTROL

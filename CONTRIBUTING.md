@@ -13,16 +13,17 @@ help is to file a precise issue or send a focused patch.
   with your setting) and the Diagnostics page results. **Never paste a private
   key**; replace anything between `PrivateKey =` and the line end with
   `<hidden>`.
-- On Windows, mention the Windows version, whether WebView2 is installed and
-  the installer log. Remember the Windows build is beta.
+- On Windows, mention the Windows version and the installer log. Remember the
+  Windows build is beta.
 
 ## Changing code
 
 1. Keep the layering:
-   - `crates/dirin-core` is the library: no Tauri, no UI, no root assumption.
+   - `crates/dirin-core` is the library: no UI toolkit, no root assumption.
      Privileged operations are described in `hostops.rs` and executed by
      `dirin-helper`.
-   - `crates/dirin-app` is the Tauri 2 shell and UI (`ui/`).
+   - `crates/dirin-app` is the native Rust iced UI (`main.rs`, `views.rs`,
+     `theme.rs`, `icons.rs`, `i18n.rs`); it talks to `dirin-core` directly.
    - `crates/dirin-helper` performs privileged work (WireGuard, firewall,
      watcher).
    - `crates/dirin-mcp` is a thin stdio wrapper around `dirin_core::mcp`.
@@ -39,16 +40,17 @@ help is to file a precise issue or send a focused patch.
    ```
 
    Build the `.deb` with `bash packaging/build-deb.sh` if you touched
-   packaging, and keep generated `target/`, `dist/`, `build/` and
-   `crates/dirin-app/gen/` out of commits.
+   packaging, and keep generated `target/`, `dist/` and `build/` out of
+   commits.
 
 ## Style
 
 - Rust 2021, `rustfmt` defaults; avoid new dependencies unless they are needed
   on both platforms.
 - Comments explain *why*, not *what*.
-- UI strings are Persian (the 2.0 UI is RTL Persian); code, commit messages and
-  docs are English, with `README.fa.md` mirroring the English README.
+- UI strings use the inline English/Persian helper in `i18n.rs` (English is
+  the default; Persian is RTL and opt-in); code, commit messages and docs are
+  English, with `README.fa.md` mirroring the English README.
 - Never commit keys, `*.conf`, `secrets.ini`, `state.json`, logs or build
   artifacts. D2 test fixtures contain deterministic test keys only.
 

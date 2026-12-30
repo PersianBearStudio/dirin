@@ -1,17 +1,16 @@
 # Windows installer (beta)
 
 `dirin.nsi` builds the offline Windows installer with NSIS 3.10. The new
-Dirin is a single Rust/Tauri application (`dirin.exe`) with two helpers in the
-same folder:
+Dirin is a single native Rust application (`dirin.exe`, iced UI) with two
+helpers in the same folder:
 
 - `dirin-helper.exe` — the elevated helper for WireGuard, firewall rules and
   the guest tunnel;
 - `dirin-mcp.exe` — the MCP stdio server for AI agents;
 - `README-fa.txt` — the Persian quick guide.
 
-It also bundles the pinned WireGuard 1.1.1 MSI. WebView2 is required; Windows
-10/11 normally ships it already (install the Evergreen runtime if the window
-stays blank).
+It also bundles the pinned WireGuard 1.1.1 MSI. No WebView2 runtime is needed:
+the UI renders natively with tiny-skia.
 
 ## Build on Windows
 
@@ -29,8 +28,7 @@ checks the official WireGuard MSI, and runs NSIS to produce
 ## Build on Linux
 
 Real Windows binaries cannot be produced without a Windows Rust toolchain
-(`x86_64-pc-windows-gnu` needs MinGW-w64, and Tauri's WebView2 crates are
-checked against Windows headers). Build the `.exe` files in CI (see
+(`x86_64-pc-windows-gnu` needs MinGW-w64). Build the `.exe` files in CI (see
 `.github/workflows/windows-beta.yml`) or on a Windows machine, put them in
 `build/windows/`, then run:
 
