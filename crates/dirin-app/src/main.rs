@@ -1300,6 +1300,7 @@ impl App {
                 Task::none()
             }
             Message::Navigate(page) => {
+                self.modal = None;
                 self.page = page;
                 if page == Page::Settings && !self.settings_dirty {
                     self.settings_draft = SettingsDraft::from_settings(&self.settings);
