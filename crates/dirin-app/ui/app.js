@@ -848,7 +848,7 @@ function renderMessages() {
           <span class="file-ico">📄</span>
           <div>
             <div class="file-name">${esc(m.file_name || m.text)}</div>
-            ${m.file_path ? `<div class="file-path">${esc(m.file_path)}</div>` : '<div class="file-path">در حال انتقال…</div>'}
+            ${m.file_path ? `<div class="file-path">${esc(m.file_path)}</div>` : `<div class="file-path">${m.file_sent ? "ارسال شد ✓" : "در حال انتقال…"}</div>`}
           </div>
         </div>`;
       } else {
@@ -1176,6 +1176,16 @@ function handleMessengerEvent(event) {
       delete state.fileProgress[ev.id];
       renderFileProgress();
       toast(`فایل ${ev.name} از ${ev.from_name} دریافت شد و در ${ev.path} ذخیره شد`, "ok", 5000);
+      break;
+    }
+    case "file_sent": {
+      delete state.fileProgress[ev.id];
+      renderFileProgress();
+      const msg = (state.messenger.history || []).find((m) => m.id === ev.id);
+      if (msg) {
+        msg.file_sent = true;
+        renderMessages();
+      }
       break;
     }
     case "file_error": {

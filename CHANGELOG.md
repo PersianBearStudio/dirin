@@ -84,6 +84,18 @@ machine yet.**
   manual guide instead of claiming success.
 - Guest and host firewall cleanup removes stale rules and closes the guest rule
   when the tunnel stops.
+- **PipeWire audio flags**: `pw-play`/`pw-record` now pass `--raw`, so playback
+  actually starts on PipeWire instead of failing to parse `-` as a media file.
+- **iptables cleanup and detection**: the FORWARD rules added for LAN/Route All
+  are removed again on stop, the return rule uses conntrack
+  `RELATED,ESTABLISHED`, and iptables-nft's built-in tables are no longer
+  mistaken for a native nftables setup (which previously could make `down`
+  delete the wrong rules and leave ports open).
+- **nftables idempotency**: a second `fix` with the same plan reports
+  `changed: false` instead of rebuilding the `inet dirin` table every time.
+- **Sent file status**: the sender's own file bubble now changes to
+  “ارسال شد ✓” when the transfer finishes instead of staying on
+  “در حال انتقال…”.
 
 ### Removed
 
@@ -101,11 +113,23 @@ machine yet.**
   and files between two agents.
 - UI end-to-end under Xvfb: all pages rendered; messenger start; incoming
   text and file; typed reply delivered to an MCP guest; incoming call accepted
-  and ended; screen share accepted, viewed and stopped.
+  and ended; screen share accepted, viewed and stopped; the real GTK file
+  picker sent a file to an MCP guest with exact content and the sender bubble
+  showed “ارسال شد ✓”.
+- Privileged helper in an isolated user+network+mount namespace: real
+  `wg-quick` interface and listening port, host `fix`/`probe`/idempotent second
+  `fix`/`down`, LAN/Route All forwarding rules, guest `guest-up`/`guest-down`,
+  and both iptables and native nftables branches with cleanup checks.
+- Voice-call audio through the messenger with PipeWire virtual sink/source
+  devices: a 440 Hz tone captured by `pw-record`, transmitted during an active
+  call and recorded at the playback sink (~452 Hz, RMS ~9581).
+- Linux GitHub Actions CI workflow passed (tests, release build, `.deb` build
+  and artifact upload).
 - **Not verified**: Windows build/runtime/firewall/audio/screen paths (no
-  MinGW/WebView2 here), real audio hardware sound quality, live privileged
-  tunnel/firewall application (no root/pkexec credentials), the UI file-picker
-  send path, and the GitHub workflows.
+  MinGW/WebView2 here; Windows workflow not run), live firewalld/ufw apply on a
+  real host (needs admin password; read-only firewalld detection checked),
+  physical microphone/speaker sound quality, and a real router UPnP/NAT-PMP
+  mapping (needs a compatible router and changes router state).
 
 ## [1.0.2] - 2026-12-27
 

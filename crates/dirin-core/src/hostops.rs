@@ -310,17 +310,47 @@ fn firewall_manager_uncached() -> String {
             return "ufw".into();
         }
     }
+    let mut nft_tables = Vec::new();
     if has_command("nft") {
         let (rc, out) = run_cmd(&["nft", "list", "tables"], 15);
-        if rc == 0 && !out.trim().is_empty() {
-            return "nftables".into();
+        if rc == 0 {
+            nft_tables = out
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("table "))
+                .map(str::to_string)
+                .collect();
         }
+    }
+    // iptables-nft exposes its built-in tables through `nft list tables`.
+    // Only treat nftables as the manager when there is a table that iptables
+    // does not create itself, or when Dirin's own nft table already exists.
+    // Otherwise a fix that used iptables could be followed by a stop/probe
+    // that misdetects nftables and leaves the iptables rules behind.
+    let nft_native = nft_tables.iter().any(|line| {
+        line.contains("inet dirin")
+            || !(line.starts_with("table ip filter")
+                || line.starts_with("table ip nat")
+                || line.starts_with("table ip mangle")
+                || line.starts_with("table ip raw")
+                || line.starts_with("table ip security")
+                || line.starts_with("table ip6 filter")
+                || line.starts_with("table ip6 nat")
+                || line.starts_with("table ip6 mangle")
+                || line.starts_with("table ip6 raw")
+                || line.starts_with("table ip6 security"))
+    });
+    if nft_native {
+        return "nftables".into();
     }
     if has_command("iptables") {
         let (rc, _) = run_cmd(&["iptables", "-L", "-n"], 15);
         if rc == 0 {
             return "iptables".into();
         }
+    }
+    if !nft_tables.is_empty() {
+        return "nftables".into();
     }
     String::new()
 }
@@ -711,8 +741,13 @@ fn iptables_delete(port: &str, iface: &str, messenger_port: &str) {
     )
     .0 == 0
     {}
-    let _ = run_cmd(&["iptables", "-D", "FORWARD", "-i", iface, "-j", "ACCEPT"], 20);
-    let _ = run_cmd(
+    while run_cmd(
+        &["iptables", "-D", "FORWARD", "-i", iface, "-j", "ACCEPT"],
+        20,
+    )
+    .0 == 0
+    {}
+    while run_cmd(
         &[
             "iptables",
             "-D",
@@ -727,7 +762,15 @@ fn iptables_delete(port: &str, iface: &str, messenger_port: &str) {
             "ACCEPT",
         ],
         20,
-    );
+    )
+    .0 == 0
+    {}
+    while run_cmd(
+        &["iptables", "-D", "FORWARD", "-o", iface, "-j", "ACCEPT"],
+        20,
+    )
+    .0 == 0
+    {}
 }
 
 fn iptables_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) {
@@ -801,8 +844,40 @@ fn iptables_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) {
             let _ = run_cmd(&["iptables", "-A", "FORWARD", "-i", iface, "-j", "ACCEPT"], 20);
             changed = true;
         }
-        if run_cmd(&["iptables", "-C", "FORWARD", "-o", iface, "-j", "ACCEPT"], 20).0 != 0 {
-            let _ = run_cmd(&["iptables", "-A", "FORWARD", "-o", iface, "-j", "ACCEPT"], 20);
+        if run_cmd(
+            &[
+                "iptables",
+                "-C",
+                "FORWARD",
+                "-o",
+                iface,
+                "-m",
+                "conntrack",
+                "--ctstate",
+                "RELATED,ESTABLISHED",
+                "-j",
+                "ACCEPT",
+            ],
+            20,
+        )
+        .0 != 0
+        {
+            let _ = run_cmd(
+                &[
+                    "iptables",
+                    "-A",
+                    "FORWARD",
+                    "-o",
+                    iface,
+                    "-m",
+                    "conntrack",
+                    "--ctstate",
+                    "RELATED,ESTABLISHED",
+                    "-j",
+                    "ACCEPT",
+                ],
+                20,
+            );
             changed = true;
         }
         steps.push(Step::new(
@@ -818,6 +893,42 @@ fn iptables_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) {
 }
 
 fn nft_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) {
+    let wants_forward = plan.share_lan || plan.route_all;
+    let (list_rc, current) = run_cmd(&["nft", "list", "table", "inet", "dirin"], 20);
+    let expected = format!("udp dport {port} accept");
+    let expected_messenger = format!(
+        "iifname \"{iface}\" tcp dport {} accept",
+        plan.messenger_port
+    );
+    let up_to_date = list_rc == 0
+        && current.contains(&expected)
+        && (!plan.messenger || current.contains(&expected_messenger))
+        && current.contains("chain forward") == wants_forward;
+    if up_to_date {
+        steps.push(Step::new(
+            "firewall",
+            true,
+            format!("udp/{port} was already open"),
+            false,
+        ));
+        if plan.messenger {
+            steps.push(Step::new(
+                "messenger",
+                true,
+                format!("tcp/{} was already open on {iface}", plan.messenger_port),
+                false,
+            ));
+        }
+        if wants_forward {
+            steps.push(Step::new(
+                "lan-access",
+                true,
+                "The whole home network is reachable",
+                false,
+            ));
+        }
+        return;
+    }
     let _ = run_cmd(&["nft", "delete", "table", "inet", "dirin"], 20);
     let mut script = format!(
         "table inet dirin {{\n    chain input {{\n        type filter hook input priority filter; policy accept;\n        udp dport {port} accept\n"
@@ -829,7 +940,7 @@ fn nft_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) {
         ));
     }
     script.push_str("    }\n");
-    if plan.share_lan || plan.route_all {
+    if wants_forward {
         script.push_str(&format!(
             "    chain forward {{\n        type filter hook forward priority filter; policy accept;\n        iifname \"{iface}\" accept\n        oifname \"{iface}\" accept\n    }}\n"
         ));
@@ -847,7 +958,15 @@ fn nft_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) {
         },
         changed,
     ));
-    if plan.share_lan || plan.route_all {
+    if changed && plan.messenger {
+        steps.push(Step::new(
+            "messenger",
+            true,
+            format!("tcp/{} opened on {iface}", plan.messenger_port),
+            true,
+        ));
+    }
+    if wants_forward {
         steps.push(Step::new(
             "lan-access",
             true,

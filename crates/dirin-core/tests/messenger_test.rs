@@ -132,6 +132,14 @@ fn messenger_text_file_and_events() {
     };
     let saved = std::fs::read(&path).expect("saved file readable");
     assert_eq!(saved, payload);
+    wait_for(&guest_rx, Duration::from_secs(5), |e| {
+        matches!(e, MessengerEvent::FileSent { id } if id == &file_id)
+    })
+    .expect("sender should see file_sent");
+    assert!(guest
+        .history()
+        .iter()
+        .any(|m| m.id == file_id && m.file_sent));
 
     // Call signaling: offer rings on host; host accepts; media may fail in
     // headless environments, either way the state machine settles.

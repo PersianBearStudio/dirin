@@ -203,7 +203,7 @@ Dirin only touches the rules it needs:
 | firewalld | `udp/<tunnel port>` in zone `public`; zone `dirin` on the tunnel interface with `tcp/<messenger port>`; forwarding/masquerade only when LAN sharing or Route All is on; stale `80/tcp` and `443/tcp` rules in zone `dirin` are removed; stopping deletes zone `dirin` and the UDP port. |
 | ufw | `allow <port>/udp`; `allow in on <tunnel iface> to any port <messenger port> proto tcp`; route allow only for LAN sharing/Route All. |
 | nftables | Table `inet dirin`: UDP tunnel port in input, TCP messenger port only on the tunnel interface (`iifname`), forward chain only for LAN sharing/Route All. |
-| iptables | INPUT accept for UDP tunnel port and TCP messenger port on the tunnel interface; FORWARD accepts only for LAN sharing/Route All. |
+| iptables | INPUT accept for UDP tunnel port and TCP messenger port on the tunnel interface; FORWARD accepts the tunnel interface plus established return traffic only for LAN sharing/Route All. |
 | Windows Firewall | `Dirin tunnel UDP <port>`; `Dirin messenger TCP <port>` limited to the tunnel subnet; forward rule only for LAN sharing/Route All. |
 | Guest tunnel | A `dirin-guest` firewall rule allowing only the messenger TCP port on the guest tunnel interface (Windows: `Dirin guest messenger TCP <port>` limited to the tunnel subnet). |
 
@@ -329,15 +329,28 @@ the Rust rewrite passed the ported tests and end-to-end checks.
     through the host;
   - MCP tool tests (initialize, tools/list, about, simulated LAN text and
     files).
-- Linux app verification in this workspace: Tauri debug build, all pages
-  rendered and inspected via Xvfb screenshots, two-process MCP messenger over
-  loopback (text, file, call active, screen frames), and UI end-to-end checks
+- Linux app verification in this workspace: Tauri debug/release builds, all
+  pages rendered and inspected via Xvfb screenshots, two-process MCP messenger
+  over loopback (text, file, call active, screen frames), UI end-to-end checks
   (messenger start, incoming text/file, typed reply delivered to MCP guest,
-  incoming call modal accept/end, screen share accept/view/stop).
-- Not verified here: a real Windows build/run (no MinGW/WebView2 environment),
-  real audio hardware (audio pipeline initialized on this machine but no
-  microphone/speaker was checked for sound), and privileged host/guest tunnel
-  and firewall changes (no admin/root password in this environment).
+  incoming call modal accept/end, screen share accept/view/stop), and the real
+  GTK file picker sending a file to an MCP guest with exact content verified.
+- Privileged helper verification in an isolated user+network+mount namespace
+  (no host changes): real `wg-quick` and WireGuard interface/listen port,
+  host `fix`/`probe`/idempotent second `fix`/`down`, LAN and Route All
+  forwarding rules, guest `guest-up`/`guest-down`, and both the iptables and
+  native nftables branches, including cleanup checks.
+- Voice-call audio verification through the messenger using PipeWire virtual
+  sink/source devices: a 440 Hz tone was captured by the real
+  `pw-record`/`pw-play` pipeline, transmitted during an active call and
+  recorded at the playback sink (measured ~452 Hz, RMS ~9581).
+- The Linux GitHub CI workflow (tests, release build, `.deb` build and
+  artifact upload) ran successfully on the repository.
+- Not verified here: a real Windows build/run (no MinGW/WebView2 environment;
+  the Windows CI workflow has not run), live firewalld/ufw apply on a real
+  host (requires an admin password; read-only firewalld detection was checked
+  on this host), physical microphone/speaker sound quality, and a real router
+  UPnP/NAT-PMP mapping (needs a compatible router and changes its state).
 
 ## Troubleshooting
 

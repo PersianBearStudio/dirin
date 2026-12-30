@@ -74,6 +74,8 @@ pub struct ChatMessage {
     pub file_name: Option<String>,
     #[serde(default)]
     pub file_path: Option<String>,
+    #[serde(default)]
+    pub file_sent: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,6 +201,9 @@ pub enum MessengerEvent {
         name: String,
         path: String,
         size: u64,
+    },
+    FileSent {
+        id: String,
     },
     FileError {
         id: String,
@@ -633,6 +638,16 @@ impl Inner {
         }
         self.emit(MessengerEvent::Message { message });
     }
+
+    fn mark_file_sent(&self, id: &str) {
+        if let Ok(mut history) = self.history.lock() {
+            for message in history.iter_mut() {
+                if message.id == id {
+                    message.file_sent = true;
+                }
+            }
+        }
+    }
 }
 
 pub struct Messenger {
@@ -814,6 +829,7 @@ impl Messenger {
             kind: "text".into(),
             file_name: None,
             file_path: None,
+            file_sent: false,
         };
         inner.add_history(message.clone());
         Ok(message)
@@ -855,6 +871,7 @@ impl Messenger {
             kind: "file".into(),
             file_name: Some(clean_name.clone()),
             file_path: None,
+            file_sent: false,
         };
         inner.add_history(message);
 
@@ -901,6 +918,10 @@ impl Messenger {
                         error,
                     });
                 } else {
+                    inner.mark_file_sent(&thread_id);
+                    inner.emit(MessengerEvent::FileSent {
+                        id: thread_id.clone(),
+                    });
                     inner.emit(MessengerEvent::FileProgress {
                         id: thread_id,
                         from: inner.self_public.clone(),
@@ -1833,6 +1854,7 @@ fn deliver_frame(inner: &Arc<Inner>, from_public: &str, frame: Frame) {
                 kind: "text".into(),
                 file_name: None,
                 file_path: None,
+                file_sent: false,
             };
             inner.add_history(message);
         }
@@ -1992,6 +2014,7 @@ fn deliver_frame(inner: &Arc<Inner>, from_public: &str, frame: Frame) {
                 kind: "file".into(),
                 file_name: Some(entry.name),
                 file_path: Some(path_string),
+                file_sent: false,
             });
         }
         Frame::FileError { id, error } => {

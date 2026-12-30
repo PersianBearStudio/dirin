@@ -101,7 +101,7 @@ where
     use std::process::{Command, Stdio};
 
     let candidates: Vec<(&str, Vec<&str>)> = vec![
-        ("pw-record", vec!["--format=s16", "--rate=16000", "--channels=1", "--latency=20ms", "-"]),
+        ("pw-record", vec!["--raw", "--format=s16", "--rate=16000", "--channels=1", "--latency=20ms", "-"]),
         ("parecord", vec!["--format=s16le", "--rate=16000", "--channels=1", "--raw", "--latency-msec=20"]),
         ("arecord", vec!["-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw", "-q"]),
     ];
@@ -177,7 +177,7 @@ pub fn start_playback(on_error: Box<dyn Fn(String) + Send>) -> Result<PlaybackHa
     use std::process::{Command, Stdio};
 
     let candidates: Vec<(&str, Vec<&str>)> = vec![
-        ("pw-play", vec!["--format=s16", "--rate=16000", "--channels=1", "--latency=20ms", "-"]),
+        ("pw-play", vec!["--raw", "--format=s16", "--rate=16000", "--channels=1", "--latency=20ms", "-"]),
         ("paplay", vec!["--raw", "--format=s16le", "--rate=16000", "--channels=1"]),
         ("aplay", vec!["-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw", "-q"]),
     ];
