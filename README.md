@@ -366,12 +366,14 @@ the Rust rewrite passed the ported tests and end-to-end checks.
   answered neither UPnP SSDP nor NAT-PMP the automatic action correctly fell
   back to the manual guide with the right IP. No mapping was created.
 - The Linux GitHub CI workflow (tests, release build, `.deb` build and
-  artifact upload) ran successfully on the repository.
-- Not verified here: a real Windows build/run (no MinGW/WebView2 environment;
-  the Windows CI workflow has not run), live ufw apply (this host runs
-  firewalld), physical microphone/speaker sound quality, and a real router
-  UPnP/NAT-PMP mapping (this router has neither UPnP nor NAT-PMP; the fallback
-  path was verified).
+  artifact upload) and the Windows beta workflow (Windows Rust binaries, NSIS
+  installer and artifact upload) ran successfully on the repository.
+- Not verified here: runtime/firewall/audio/screen behaviour on a real Windows
+  machine (the Windows binaries and beta installer build in CI, but have not
+  been run on real Windows), live ufw apply (this host runs firewalld),
+  physical microphone/speaker sound quality, and a real router UPnP/NAT-PMP
+  mapping (this router has neither UPnP nor NAT-PMP; the fallback path was
+  verified).
 
 ## Troubleshooting
 

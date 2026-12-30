@@ -91,6 +91,11 @@ machine yet.**
   manual guide instead of claiming success; a failed automatic attempt now
   opens the guide directly rather than only showing a toast, and the guide/MCP
   probe include the detected brand/model/login and MAC.
+- **Windows build**: `audio.rs` no longer moves `on_error` into the stream
+  error callback before using it on setup errors; the callback is shared
+  safely through `Arc<Mutex<…>>`. The Windows beta workflow also invokes
+  `makensis` with MSYS path conversion disabled so `/V2` is not rewritten to a
+  Git path.
 - Guest and host firewall cleanup removes stale rules and closes the guest rule
   when the tunnel stops.
 - **PipeWire audio flags**: `pw-play`/`pw-record` now pass `--raw`, so playback
@@ -166,11 +171,15 @@ machine yet.**
   router card showed the same values with the prominent guide button.
 - Linux GitHub Actions CI workflow passed (tests, release build, `.deb` build
   and artifact upload).
-- **Not verified**: Windows build/runtime/firewall/audio/screen paths (no
-  MinGW/WebView2 here; Windows workflow not run), live ufw apply (this host
-  runs firewalld), physical microphone/speaker sound quality, and a real router
-  UPnP/NAT-PMP mapping (this router has neither UPnP nor NAT-PMP; the fallback
-  path was verified).
+- Windows beta workflow passed: Windows Rust binaries compiled, NSIS built
+  the installer and the artifact uploaded (after the audio callback ownership
+  and Git Bash path-conversion fixes).
+- **Not verified**: runtime/firewall/audio/screen behaviour on a real Windows
+  machine (the Windows binaries and beta installer build in CI but have not
+  been run on real Windows), live ufw apply (this host runs firewalld),
+  physical microphone/speaker sound quality, and a real router UPnP/NAT-PMP
+  mapping (this router has neither UPnP nor NAT-PMP; the fallback path was
+  verified).
 
 ## [1.0.2] - 2026-12-27
 
