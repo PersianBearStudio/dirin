@@ -566,26 +566,41 @@ fn write_watcher(plan: &Plan) -> Step {
 
 fn firewalld_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) -> bool {
     let mut changed = false;
-    let _ = run_cmd(
-        &["firewall-cmd", "--permanent", "--new-zone=dirin", "--set-target=default"],
-        20,
-    );
-    let _ = run_cmd(
-        &["firewall-cmd", "--permanent", "--zone=dirin", "--add-interface", iface],
-        20,
-    );
-    // Older builds opened web ports in the tunnel zone; make sure they are gone.
-    for stale in ["80/tcp", "443/tcp"] {
+    let zone_exists =
+        run_cmd(&["firewall-cmd", "--permanent", "--zone=dirin", "--list-all"], 20).0 == 0;
+    if !zone_exists {
         let _ = run_cmd(
-            &[
-                "firewall-cmd",
-                "--permanent",
-                "--zone=dirin",
-                "--remove-port",
-                stale,
-            ],
+            &["firewall-cmd", "--permanent", "--new-zone=dirin", "--set-target=default"],
             20,
         );
+        changed = true;
+    }
+    if run_cmd(
+        &["firewall-cmd", "--permanent", "--zone=dirin", "--query-interface", iface],
+        20,
+    )
+    .0 != 0
+    {
+        let _ = run_cmd(
+            &["firewall-cmd", "--permanent", "--zone=dirin", "--add-interface", iface],
+            20,
+        );
+        changed = true;
+    }
+    // Older builds opened web ports in the tunnel zone; make sure they are gone.
+    for stale in ["80/tcp", "443/tcp"] {
+        if run_cmd(
+            &["firewall-cmd", "--permanent", "--zone=dirin", "--query-port", stale],
+            20,
+        )
+        .0 == 0
+        {
+            let _ = run_cmd(
+                &["firewall-cmd", "--permanent", "--zone=dirin", "--remove-port", stale],
+                20,
+            );
+            changed = true;
+        }
     }
     let already = run_cmd(
         &["firewall-cmd", "--permanent", "--zone=public", "--query-port", &format!("{port}/udp")],
@@ -614,45 +629,100 @@ fn firewalld_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) ->
         ));
     }
     if plan.messenger {
-        let _ = run_cmd(
+        let messenger_port = format!("{}/tcp", plan.messenger_port);
+        let exists = run_cmd(
             &[
                 "firewall-cmd",
                 "--permanent",
                 "--zone=dirin",
-                "--add-port",
-                &format!("{}/tcp", plan.messenger_port),
+                "--query-port",
+                &messenger_port,
             ],
             20,
-        );
-    }
-    if plan.share_lan && !plan.lan_cidr.is_empty() {
-        for peer in &plan.peers {
-            let _ = run_cmd(
+        )
+        .0 == 0;
+        if !exists {
+            let rc = run_cmd(
                 &[
                     "firewall-cmd",
                     "--permanent",
                     "--zone=dirin",
-                    "--add-rich-rule",
-                    &format!(
-                        "rule family=ipv4 source address={}/32 destination address={} accept",
-                        peer.ip, plan.lan_cidr
-                    ),
+                    "--add-port",
+                    &messenger_port,
                 ],
                 20,
+            )
+            .0 == 0;
+            changed |= rc;
+            steps.push(Step::new(
+                "messenger",
+                rc,
+                format!("tcp/{} opened on {iface}", plan.messenger_port),
+                rc,
+            ));
+        } else {
+            steps.push(Step::new(
+                "messenger",
+                true,
+                format!("tcp/{} was already open on {iface}", plan.messenger_port),
+                false,
+            ));
+        }
+    }
+    if plan.share_lan && !plan.lan_cidr.is_empty() {
+        let mut lan_changed = false;
+        for peer in &plan.peers {
+            let rule = format!(
+                "rule family=ipv4 source address={}/32 destination address={} accept",
+                peer.ip, plan.lan_cidr
             );
+            if run_cmd(
+                &[
+                    "firewall-cmd",
+                    "--permanent",
+                    "--zone=dirin",
+                    "--query-rich-rule",
+                    &rule,
+                ],
+                20,
+            )
+            .0 != 0
+            {
+                let rc = run_cmd(
+                    &[
+                        "firewall-cmd",
+                        "--permanent",
+                        "--zone=dirin",
+                        "--add-rich-rule",
+                        &rule,
+                    ],
+                    20,
+                )
+                .0 == 0;
+                changed |= rc;
+                lan_changed |= rc;
+            }
         }
         steps.push(Step::new(
             "lan-access",
             true,
             "The whole home network is reachable",
-            changed,
+            lan_changed,
         ));
     }
     if plan.route_all || plan.share_lan {
-        let _ = run_cmd(
-            &["firewall-cmd", "--permanent", "--zone=dirin", "--add-forward"],
+        if run_cmd(
+            &["firewall-cmd", "--permanent", "--zone=dirin", "--query-forward"],
             20,
-        );
+        )
+        .0 != 0
+        {
+            let _ = run_cmd(
+                &["firewall-cmd", "--permanent", "--zone=dirin", "--add-forward"],
+                20,
+            );
+            changed = true;
+        }
         let has_masq = run_cmd(
             &["firewall-cmd", "--permanent", "--zone=public", "--query-masquerade"],
             20,
@@ -667,10 +737,20 @@ fn firewalld_fix(plan: &Plan, iface: &str, port: &str, steps: &mut Vec<Step>) ->
         }
     }
     if plan.route_all {
-        let _ = run_cmd(
-            &["firewall-cmd", "--permanent", "--zone=dirin", "--set-target=ACCEPT"],
+        let target = run_cmd(
+            &["firewall-cmd", "--permanent", "--zone=dirin", "--get-target"],
             20,
-        );
+        )
+        .1
+        .trim()
+        .to_string();
+        if target != "ACCEPT" {
+            let _ = run_cmd(
+                &["firewall-cmd", "--permanent", "--zone=dirin", "--set-target=ACCEPT"],
+                20,
+            );
+            changed = true;
+        }
         steps.push(Step::new(
             "nat",
             true,

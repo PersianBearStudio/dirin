@@ -411,7 +411,7 @@ pub struct RouterGuess {
 
 const VENDORS: &[&str] = &[
     "tplink", "asus", "netgear", "mikrotik", "huawei", "tp-link", "dlink", "linksys",
-    "fritz", "archer", "deco", "xmi",
+    "fritz", "archer", "deco", "xmi", "realtron",
 ];
 
 fn auth_hint(html: &str) -> String {
@@ -422,7 +422,7 @@ fn auth_hint(html: &str) -> String {
     if blob.contains("luci") || blob.contains("openwrt") {
         return "openwrt".into();
     }
-    if blob.contains("basic-auth") || blob.contains("www-authenticate") {
+    if blob.contains("basic-auth") || blob.contains("www-authenticate") || blob.contains("basic realm") {
         return "basic".into();
     }
     if blob.contains("weblogin") || blob.contains("form") {
@@ -442,12 +442,20 @@ pub fn probe_router(address: &str, timeout: u64) -> RouterGuess {
         .build();
     for scheme in ["http", "https"] {
         let url = format!("{scheme}://{address}/");
-        let Ok(response) = agent.get(&url).call() else {
-            continue;
+        let (server, www_auth, html) = match agent.get(&url).call() {
+            Ok(response) => (
+                response.header("Server").unwrap_or("").to_string(),
+                response.header("WWW-Authenticate").unwrap_or("").to_string(),
+                response.into_string().unwrap_or_default(),
+            ),
+            Err(ureq::Error::Status(_, response)) => (
+                response.header("Server").unwrap_or("").to_string(),
+                response.header("WWW-Authenticate").unwrap_or("").to_string(),
+                response.into_string().unwrap_or_default(),
+            ),
+            Err(_) => continue,
         };
-        let server = response.header("Server").unwrap_or("").to_string();
-        let html = response.into_string().unwrap_or_default();
-        let blob = format!("{html} {server}").to_lowercase();
+        let blob = format!("{html} {server} {www_auth}").to_lowercase();
         for brand in VENDORS {
             if blob.contains(brand) {
                 guess.brand = brand.replace("tp-link", "tplink");
@@ -458,11 +466,22 @@ pub fn probe_router(address: &str, timeout: u64) -> RouterGuess {
         if let Some(start) = lower.find("<title>") {
             let after = &html[start + 7..];
             if let Some(end) = after.to_lowercase().find("</title>") {
-                guess.model = after[..end].trim().chars().take(40).collect();
+                let title = after[..end].trim().chars().take(40).collect::<String>();
+                let title_lower = title.to_lowercase();
+                if !title_lower.contains("authorization")
+                    && !title_lower.contains("login")
+                    && !title_lower.contains("error")
+                    && !title_lower.contains("401")
+                {
+                    guess.model = title;
+                }
             }
         }
-        guess.login = auth_hint(&html);
-        if !guess.brand.is_empty() || !html.is_empty() {
+        if guess.model.is_empty() && !server.is_empty() {
+            guess.model = server.chars().take(40).collect();
+        }
+        guess.login = auth_hint(&format!("{html} {www_auth}"));
+        if !guess.brand.is_empty() || !html.is_empty() || !server.is_empty() {
             return guess;
         }
     }

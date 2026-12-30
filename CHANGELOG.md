@@ -96,6 +96,22 @@ machine yet.**
 - **Sent file status**: the sender's own file bubble now changes to
   “ارسال شد ✓” when the transfer finishes instead of staying on
   “در حال انتقال…”.
+- **Local LAN address detection**: Linux now reads the IPv4 address of the
+  default-route interface (`ip -o addr`, stripping the `/prefix`) instead of
+  asking a UDP connect first, which returned a VPN/TUN address (`198.18.0.1`)
+  or, with CIDR tokens, the broadcast address. Windows resolves the interface
+  alias first too. Router guides and UPnP internal clients now receive the real
+  LAN IP (`192.168.1.5` on this machine).
+- **Router identification behind HTTP auth**: `probe_router` now inspects
+  `401` responses (Server, `WWW-Authenticate`, body), ignores error/login page
+  titles as model names, and detects Basic-auth routers; Realtron was added to
+  the vendor list. On this network it reports `Realtron WebServer 1.1` with
+  `basic` login and falls back to the manual guide.
+- **firewalld updates and idempotency**: `firewalld_fix` now checks the zone,
+  interface, messenger port, rich rules, forward flag, masquerade and target
+  before changing them and reloads whenever anything actually changed, so a
+  second `fix` is idempotent and enabling Share LAN/Route All or changing the
+  messenger port takes effect immediately.
 
 ### Removed
 
@@ -123,13 +139,24 @@ machine yet.**
 - Voice-call audio through the messenger with PipeWire virtual sink/source
   devices: a 440 Hz tone captured by `pw-record`, transmitted during an active
   call and recorded at the playback sink (~452 Hz, RMS ~9581).
+- Live firewalld test on the real host with a temporary interface
+  (`dirin-verify0`), temporary ports and a temporary guest interface:
+  `fix`/`probe`/idempotent second `fix`/`down`, watcher unit, runtime update
+  when enabling Share LAN, guest `guest-up`/`guest-down`, a real WireGuard
+  handshake between host and guest interfaces over loopback, and full cleanup
+  (interfaces, zones, ports, configs, masquerade and watcher restored) — all
+  passed.
+- Router check on this network: local address is `192.168.1.5` (fixed),
+  router identified as `Realtron WebServer 1.1` with Basic login, and because
+  it answered neither UPnP SSDP nor NAT-PMP, `open_port` correctly fell back to
+  the manual guide with the right IP; no mapping was created.
 - Linux GitHub Actions CI workflow passed (tests, release build, `.deb` build
   and artifact upload).
 - **Not verified**: Windows build/runtime/firewall/audio/screen paths (no
-  MinGW/WebView2 here; Windows workflow not run), live firewalld/ufw apply on a
-  real host (needs admin password; read-only firewalld detection checked),
-  physical microphone/speaker sound quality, and a real router UPnP/NAT-PMP
-  mapping (needs a compatible router and changes router state).
+  MinGW/WebView2 here; Windows workflow not run), live ufw apply (this host
+  runs firewalld), physical microphone/speaker sound quality, and a real router
+  UPnP/NAT-PMP mapping (this router has neither UPnP nor NAT-PMP; the fallback
+  path was verified).
 
 ## [1.0.2] - 2026-12-27
 

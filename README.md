@@ -344,13 +344,25 @@ the Rust rewrite passed the ported tests and end-to-end checks.
   sink/source devices: a 440 Hz tone was captured by the real
   `pw-record`/`pw-play` pipeline, transmitted during an active call and
   recorded at the playback sink (measured ~452 Hz, RMS ~9581).
+- Live firewalld test on the real host with a temporary interface
+  (`dirin-verify0`), temporary ports and a temporary guest interface:
+  `fix`/`probe`/idempotent second `fix`/`down`, the watcher unit, runtime
+  update when enabling Share LAN, guest `guest-up`/`guest-down`, a real
+  WireGuard handshake between host and guest interfaces over loopback, and
+  full cleanup (interfaces, zones, ports, configs, masquerade and watcher
+  restored) all passed.
+- Router check on this network: local-address detection now reports the real
+  LAN address (`192.168.1.5`, not a VPN/TUN address or broadcast), the router
+  is identified as `Realtron WebServer 1.1` with Basic login, and since it
+  answered neither UPnP SSDP nor NAT-PMP the automatic action correctly fell
+  back to the manual guide with the right IP. No mapping was created.
 - The Linux GitHub CI workflow (tests, release build, `.deb` build and
   artifact upload) ran successfully on the repository.
 - Not verified here: a real Windows build/run (no MinGW/WebView2 environment;
-  the Windows CI workflow has not run), live firewalld/ufw apply on a real
-  host (requires an admin password; read-only firewalld detection was checked
-  on this host), physical microphone/speaker sound quality, and a real router
-  UPnP/NAT-PMP mapping (needs a compatible router and changes its state).
+  the Windows CI workflow has not run), live ufw apply (this host runs
+  firewalld), physical microphone/speaker sound quality, and a real router
+  UPnP/NAT-PMP mapping (this router has neither UPnP nor NAT-PMP; the fallback
+  path was verified).
 
 ## Troubleshooting
 

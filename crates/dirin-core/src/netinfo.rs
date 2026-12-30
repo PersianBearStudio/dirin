@@ -167,21 +167,56 @@ fn linux_local_ip(iface: &str) -> String {
     }
     let (code, out) = run(&["ip", "-4", "-o", "addr", "show", "dev", iface], 4);
     if code == 0 {
+        let mut after_inet = false;
         for token in out.split_whitespace() {
-            if let Ok(ip) = token.parse::<Ipv4Addr>() {
-                return ip.to_string();
+            if after_inet {
+                if let Some(ip) = token
+                    .split('/')
+                    .next()
+                    .and_then(|value| value.parse::<Ipv4Addr>().ok())
+                {
+                    if !ip.is_loopback() && !ip.is_link_local() {
+                        return ip.to_string();
+                    }
+                }
+                after_inet = false;
+            }
+            if token == "inet" {
+                after_inet = true;
             }
         }
     }
     String::new()
 }
 
-fn local_ip(iface: &str) -> String {
-    let ip = udp_local_ip();
-    if !ip.is_empty() {
-        return ip;
+fn windows_iface_ip(iface: &str) -> String {
+    if iface.is_empty() {
+        return String::new();
     }
+    let escaped = iface.replace('\'', "''");
+    let script = format!(
+        "(Get-NetIPAddress -InterfaceAlias '{escaped}' -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {{ $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' }} | Select-Object -First 1).IPAddress"
+    );
+    let (code, out) = run(
+        &["powershell", "-NoProfile", "-NonInteractive", "-Command", &script],
+        6,
+    );
+    if code == 0 {
+        return out.trim().to_string();
+    }
+    String::new()
+}
+
+fn local_ip(iface: &str) -> String {
     if cfg!(windows) {
+        let from_iface = windows_iface_ip(iface);
+        if !from_iface.is_empty() {
+            return from_iface;
+        }
+        let ip = udp_local_ip();
+        if !ip.is_empty() {
+            return ip;
+        }
         let (code, out) = run(
             &[
                 "powershell",
@@ -200,6 +235,10 @@ fn local_ip(iface: &str) -> String {
     let from_iface = linux_local_ip(iface);
     if !from_iface.is_empty() {
         return from_iface;
+    }
+    let ip = udp_local_ip();
+    if !ip.is_empty() {
+        return ip;
     }
     let (code, out) = run(&["hostname", "-I"], 4);
     if code == 0 {
