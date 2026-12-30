@@ -285,7 +285,7 @@ impl Snapshot {
 }
 
 pub fn public_ip(iface: &str) -> netinfo::PublicAddress {
-    netinfo::public_address(iface, 2)
+    netinfo::public_address(iface, 4)
 }
 
 pub fn peer_statuses(state: &State, ifaces: &[&str]) -> Vec<PeerStatus> {
@@ -560,7 +560,7 @@ fn rebuild_bundle_if_present(settings: &Settings, state: &State) {
 /// configs and (when present) the client bundle from the new address.
 pub fn refresh_public_ip(settings: &mut Settings, state: &mut State) -> RefreshResult {
     let local = netinfo::local_net();
-    let address = netinfo::public_address_forced(&local.iface, 3);
+    let address = netinfo::public_address_forced(&local.iface, 4);
     let mut out = RefreshResult {
         old_ip: state.endpoint.clone(),
         new_ip: address.ip.clone(),
