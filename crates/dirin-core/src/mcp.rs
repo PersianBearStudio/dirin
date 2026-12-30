@@ -764,12 +764,28 @@ fn tool_router_guide(args: &Value) -> Result<Value, String> {
     let port = arg_u64(args, "port")
         .map(|p| p as u16)
         .unwrap_or(settings.port);
-    let ip = router::local_ipv4_or_empty().to_string();
+    let ip = if local.ip.is_empty() || local.ip == "0.0.0.0" {
+        "192.168.1.100".to_string()
+    } else {
+        local.ip.clone()
+    };
+    let guess = if address.trim().is_empty() {
+        router::RouterGuess::default()
+    } else {
+        router::probe_router(&address, 3)
+    };
     let steps = router::guide_steps(&address, port, &ip);
     Ok(json!({
         "address": address,
         "port": port,
+        "protocol": "UDP",
         "local_ip": ip,
+        "mac": local.mac,
+        "gateway": local.gateway,
+        "brand": guess.brand,
+        "model": guess.model,
+        "login": guess.login,
+        "page_url": format!("http://{address}/"),
         "manage_router": settings.manage_router,
         "steps": steps,
     }))

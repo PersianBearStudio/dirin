@@ -39,6 +39,13 @@ machine yet.**
   Linux, `Dirin guest messenger TCP <port>` on Windows).
 - **Router automation** using UPnP IGD then NAT-PMP, with a manual forwarding
   guide when neither is available, plus gateway/local-IP detection.
+- **Guided manual port forwarding**: when UPnP/NAT-PMP is unavailable or fails,
+  Dirin opens a Persian step-by-step guide with the detected router model and
+  login type, panel URL, this computer's LAN IP and MAC, exact values (`Dirin`,
+  UDP, WAN/LAN port), copyable specs, an open-router-page button, brand menu
+  hints (including Realtron), DHCP reservation advice, test steps and a
+  CGNAT/double-NAT checklist. The Diagnostics router card and Hosting failure
+  banner link to the same guide.
 - **Linux packaging** for the Rust binaries (`build-deb.sh`), launcher, polkit
   policy for `/usr/lib/dirin/dirin-helper`, systemd watcher running
   `dirin-helper watch`, and desktop integration.
@@ -81,7 +88,9 @@ machine yet.**
   no longer block clicks, select controls render consistently, and file
   bubbles wrap correctly.
 - Router port opening reports UPnP/NAT-PMP results clearly and falls back to a
-  manual guide instead of claiming success.
+  manual guide instead of claiming success; a failed automatic attempt now
+  opens the guide directly rather than only showing a toast, and the guide/MCP
+  probe include the detected brand/model/login and MAC.
 - Guest and host firewall cleanup removes stale rules and closes the guest rule
   when the tunnel stops.
 - **PipeWire audio flags**: `pw-play`/`pw-record` now pass `--raw`, so playback
@@ -150,6 +159,11 @@ machine yet.**
   router identified as `Realtron WebServer 1.1` with Basic login, and because
   it answered neither UPnP SSDP nor NAT-PMP, `open_port` correctly fell back to
   the manual guide with the right IP; no mapping was created.
+- Manual router guide UI under Xvfb: the explicit **Manual guide** button and
+  the automatic-failure flow both opened the modal with the detected
+  `Realtron WebServer 1.1`, panel `192.168.1.1`, LAN IP `192.168.1.5`, UDP
+  `51820` and MAC; copy-to-clipboard produced the exact specs; the Diagnostics
+  router card showed the same values with the prominent guide button.
 - Linux GitHub Actions CI workflow passed (tests, release build, `.deb` build
   and artifact upload).
 - **Not verified**: Windows build/runtime/firewall/audio/screen paths (no

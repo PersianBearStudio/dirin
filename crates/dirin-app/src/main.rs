@@ -189,6 +189,8 @@ fn build_dashboard(state: &AppState) -> Result<Value, String> {
             "manage": settings.manage_router,
             "gateway": snap.local.gateway,
             "local_ip": snap.local.ip,
+            "mac": snap.local.mac,
+            "protocol": "UDP",
             "steps": router::guide_steps(
                 if snap.local.gateway.is_empty() { &settings.router_address } else { &snap.local.gateway },
                 settings.port,
@@ -689,6 +691,32 @@ async fn probe_firewall(state: tauri::State<'_, AppState>) -> Result<Value, Stri
     }))
 }
 
+fn router_guide_json(
+    address: &str,
+    port: u16,
+    local: &netinfo::LocalNet,
+    guess: &router::RouterGuess,
+) -> Value {
+    let ip = if local.ip.is_empty() || local.ip == "0.0.0.0" {
+        "192.168.1.100".to_string()
+    } else {
+        local.ip.clone()
+    };
+    json!({
+        "address": address,
+        "port": port,
+        "protocol": "UDP",
+        "local_ip": ip,
+        "mac": local.mac,
+        "gateway": local.gateway,
+        "brand": guess.brand,
+        "model": guess.model,
+        "login": guess.login,
+        "page_url": format!("http://{address}/"),
+        "steps": router::guide_steps(address, port, &ip),
+    })
+}
+
 #[tauri::command]
 async fn router_open_port(
     state: tauri::State<'_, AppState>,
@@ -712,29 +740,44 @@ async fn router_open_port(
         *guard = info;
     }
     let local = netinfo::local_net();
-    let steps = if result.steps.is_empty() {
-        router::guide_steps(
-            if local.gateway.is_empty() { &settings.router_address } else { &local.gateway },
-            target_port,
-            if local.ip.is_empty() { "192.168.1.100" } else { &local.ip },
-        )
+    let addr = if local.gateway.is_empty() {
+        settings.router_address.clone()
     } else {
-        result.steps.clone()
+        local.gateway.clone()
+    };
+    let guess = router::RouterGuess {
+        address: addr.clone(),
+        brand: result.brand.clone(),
+        model: result.model.clone(),
+        login: result.login.clone(),
+    };
+    let guide = router_guide_json(&addr, target_port, &local, &guess);
+    let steps = if result.steps.is_empty() {
+        guide
+            .get("steps")
+            .cloned()
+            .unwrap_or_else(|| json!([]))
+    } else {
+        json!(result.steps.clone())
     };
     Ok(json!({
         "ok": result.ok,
         "method": result.method,
         "router": result.router,
+        "brand": result.brand,
+        "model": result.model,
+        "login": result.login,
         "external_ip": result.external_ip,
         "reason": result.reason,
         "detail": result.detail,
         "steps": steps,
         "port": target_port,
+        "guide": guide,
     }))
 }
 
 #[tauri::command]
-fn router_guide(address: Option<String>, port: Option<u16>) -> Value {
+async fn router_guide(address: Option<String>, port: Option<u16>) -> Result<Value, String> {
     let settings = Settings::load();
     let local = netinfo::local_net();
     let addr = address
@@ -746,20 +789,16 @@ fn router_guide(address: Option<String>, port: Option<u16>) -> Value {
                 local.gateway.clone()
             }
         });
-    let port = port.unwrap_or(settings.port);
-    let ip = router::local_ipv4_or_empty().to_string();
-    let ip = if ip.is_empty() || ip == "0.0.0.0" {
-        if local.ip.is_empty() { "192.168.1.100".into() } else { local.ip.clone() }
+    let target_port = port.unwrap_or(settings.port);
+    let guess = if addr.trim().is_empty() {
+        router::RouterGuess::default()
     } else {
-        ip
+        let probe_addr = addr.clone();
+        tauri::async_runtime::spawn_blocking(move || router::probe_router(&probe_addr, 3))
+            .await
+            .map_err(|e| format!("router probe failed: {e}"))?
     };
-    json!({
-        "address": addr,
-        "port": port,
-        "local_ip": ip,
-        "gateway": local.gateway,
-        "steps": router::guide_steps(&addr, port, &ip),
-    })
+    Ok(router_guide_json(&addr, target_port, &local, &guess))
 }
 
 #[tauri::command]

@@ -159,8 +159,9 @@ example by the workflow) and placed in `build/windows/`. See
 2. Press **D2 code** next to a person and send that code to them privately.
 3. Open **Hosting** and press **Start hosting** (or **Re-apply / repair
    firewall**). Approve the administrator prompt.
-4. If the router supports UPnP IGD or NAT-PMP, press **Open port on router**.
-   Otherwise use **Manual guide** to forward the UDP tunnel port to this
+4. If the router supports UPnP IGD or NAT-PMP, press **Open port on router**;
+   if automatic opening fails, Dirin opens the manual guide automatically.
+   **Manual guide** is always available to forward the UDP tunnel port to this
    computer.
 5. Optionally press **Client bundle** to create `~/Dirin/Dirin-Client/` with the
    host config, one config per person and their D2 codes.
@@ -208,10 +209,15 @@ Dirin only touches the rules it needs:
 | Guest tunnel | A `dirin-guest` firewall rule allowing only the messenger TCP port on the guest tunnel interface (Windows: `Dirin guest messenger TCP <port>` limited to the tunnel subnet). |
 
 **Router:** automatic opening uses UPnP IGD first, then NAT-PMP. If neither
-works, Dirin identifies the router as far as it can and shows manual forwarding
-steps. The router address/username/password fields in Settings are stored
+works or the router refuses the request, Dirin opens a Persian step-by-step
+manual guide and identifies the router as far as it can (model/vendor, panel
+URL, login type, this computer's LAN IP and MAC). The guide contains the exact
+values to enter (rule name `Dirin`, `UDP`, WAN/LAN port, LAN IP, MAC), a
+copy-specs button, an open-router-page button, brand-specific menu hints
+(including Realtron), a DHCP reservation tip, test steps and a CGNAT/double-NAT
+checklist. The router address/username/password fields in Settings are stored
 locally (password in `secrets.ini`, mode 0600) but brand-specific router login
-APIs are not implemented; manual forwarding remains the fallback for routers
+APIs are not implemented; the manual guide remains the fallback for routers
 without UPnP/NAT-PMP. CGNAT or a double NAT cannot be solved by port forwarding;
 the Diagnostics page flags it.
 
@@ -221,8 +227,11 @@ The Diagnostics page checks keys, tunnel state, public IP agreement, CGNAT,
 router port status and firewall state. **Check firewall (admin)** runs the
 privileged probe and shows IP forwarding, firewall manager, service state,
 config match and the exact rules Dirin would add. **Open port on router** tries
-UPnP/NAT-PMP and records the result. **Re-apply / repair firewall** on the
-Hosting page re-runs the full apply step.
+UPnP/NAT-PMP, records the result and opens the manual guide automatically on
+failure. The Diagnostics router card shows the detected router/panel address,
+this computer's LAN IP and the tunnel port, with a prominent **Manual
+port-forwarding guide** button. **Re-apply / repair firewall** on the Hosting
+page re-runs the full apply step.
 
 ### Settings
 

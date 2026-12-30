@@ -119,9 +119,9 @@ function toast(message, kind = "info", ms = 4200) {
   }, ms);
 }
 
-function openModal(html) {
+function openModal(html, cls = "") {
   const root = document.getElementById("modal-root");
-  root.innerHTML = `<div class="modal-backdrop" data-action="backdrop-close"><div class="modal">${html}</div></div>`;
+  root.innerHTML = `<div class="modal-backdrop" data-action="backdrop-close"><div class="modal ${cls}">${html}</div></div>`;
 }
 
 function closeModal() {
@@ -416,6 +416,7 @@ function renderHost() {
   `;
 
   const routerInfo = d.router;
+  const routerPortInfo = (d.diagnose && d.diagnose.port_info) || {};
   document.getElementById("host-router").innerHTML = `
     <div class="card-title-row">
       <h2>مودم و روتر</h2>
@@ -427,11 +428,12 @@ function renderHost() {
       <dt>IP محلی</dt><dd class="mono">${esc(routerInfo.local_ip || "—")}</dd>
       <dt>پورت تونل</dt><dd class="mono">${esc(d.host.port)} / UDP</dd>
     </dl>
+    ${routerPortInfo.tried && !routerPortInfo.opened ? `<div class="banner warn" style="margin-bottom:10px">بازکردن خودکار جواب نداد${routerPortInfo.router ? ` (${esc(routerPortInfo.router)})` : ""}؛ با راهنمای گام‌به‌گام دستی پورت را خودت باز کن.</div>` : ""}
     <div class="btn-row">
-      <button class="btn primary" data-action="router-open">↗ بازکردن پورت روی روتر (UPnP/NAT-PMP)</button>
-      <button class="btn ghost" data-action="router-guide">راهنمای دستی</button>
+      <button class="btn primary" data-action="router-open">↗ بازکردن خودکار پورت (UPnP/NAT-PMP)</button>
+      <button class="btn" data-action="router-guide">📘 راهنمای گام‌به‌گام دستی</button>
     </div>
-    <div class="muted small" style="margin-top:10px">اگر روتر UPnP یا NAT-PMP نداشته باشد، برنامه برند را تشخیص می‌دهد و مراحل فوروارد دستی را نشان می‌دهد. تنظیمات نام کاربری و رمز روتر در صفحه‌ی تنظیمات است.</div>
+    <div class="muted small" style="margin-top:10px">اگر روتر UPnP یا NAT-PMP نداشته باشد یا خودکار اجازه ندهد، راهنمای گام‌به‌گام با مقادیر آماده (UDP ${esc(d.host.port)} → ${esc(routerInfo.local_ip || "IP این کامپیوتر")}) و آموزش پنل روتر را باز می‌کند.</div>
   `;
 
   const fw = d.firewall || {};
@@ -620,21 +622,29 @@ function renderDiagnostics() {
   `;
 
   const r = d.router;
+  const portInfo = (d.diagnose && d.diagnose.port_info) || {};
+  const routerAddr = r.gateway || r.address || "—";
+  const localIp = r.local_ip || "—";
   document.getElementById("diag-router").innerHTML = `
     <div class="card-title-row">
       <h2>روتر و پورت</h2>
       <div class="btn-row">
-        <button class="btn small primary" data-action="router-open">↗ بازکردن پورت (UPnP/NAT-PMP)</button>
-        <button class="btn small ghost" data-action="router-guide">راهنمای دستی</button>
+        <button class="btn small primary" data-action="router-open">↗ تلاش خودکار (UPnP/NAT-PMP)</button>
+        <button class="btn small ghost" data-action="router-guide">راهنمای گام‌به‌گام دستی</button>
       </div>
     </div>
     <dl class="kv">
-      <dt>روتر</dt><dd class="mono">${esc(r.address || "—")}</dd>
-      <dt>درگاه</dt><dd class="mono">${esc(r.gateway || "—")}</dd>
-      <dt>IP محلی</dt><dd class="mono">${esc(r.local_ip || "—")}</dd>
+      <dt>آدرس روتر</dt><dd class="mono">${esc(routerAddr)}</dd>
+      <dt>IP این کامپیوتر</dt><dd class="mono">${esc(localIp)}</dd>
       <dt>پورت تونل</dt><dd class="mono">${esc(d.host.port)} / UDP</dd>
+      ${portInfo.router ? `<dt>روتر شناسایی‌شده</dt><dd>${esc(portInfo.router)}</dd>` : ""}
     </dl>
-    <ol class="steps">${(r.steps || []).map((s) => `<li>${esc(t(s))}</li>`).join("")}</ol>
+    ${
+      portInfo.opened
+        ? `<div class="banner ok" style="margin-top:10px">پورت ${esc(d.host.port)}/UDP با ${esc(portInfo.method || "روتر")} باز شد.</div>`
+        : `<div class="banner warn" style="margin-top:10px"><strong>روتر خودکار پورت را باز نکرد؟</strong> نگران نباش؛ با راهنمای گام‌به‌گام دستی، مقادیر آماده (UDP ${esc(d.host.port)} → ${esc(localIp)}) و مراحل ساخت قانون در پنل روتر را ببین.</div>
+           <div class="btn-row" style="margin-top:10px"><button class="btn small" data-action="router-guide">📘 آموزش گام‌به‌گام بازکردن دستی پورت</button></div>`
+    }
   `;
 }
 
@@ -1122,6 +1132,191 @@ async function copyText(text) {
   }
 }
 
+function routerReasonFa(reason) {
+  const r = String(reason || "");
+  if (r.includes("neither UPnP nor NAT-PMP")) return "این روتر UPnP یا NAT-PMP ندارد";
+  if (r.includes("No network gateway")) return "درگاه شبکه پیدا نشد";
+  if (r.includes("refused UPnP")) return "روتر UPnP را قبول نکرد";
+  if (r.includes("username for UPnP")) return "روتر برای UPnP نام کاربری می‌خواهد";
+  if (r.includes("permanent mapping")) return "روتر فقط نگاشت دائمی می‌پذیرد";
+  if (r.includes("another device") || r.includes("different device")) return "این پورت قبلاً به دستگاه دیگری داده شده است";
+  if (r.includes("NAT-PMP")) return "روتر به NAT-PMP جواب نداد";
+  return r ? "روتر بازکردن خودکار پورت را نپذیرفت" : "روتر به UPnP/NAT-PMP جواب نداد";
+}
+
+function routerSectionHint(brand, port, ip) {
+  const hints = {
+    realtron: `در پنل‌های Realtron معمولاً در منوی NAT، Virtual Server، Port Forwarding یا Advanced Setup گزینهٔ «Port Forwarding» یا «Virtual Server» را پیدا می‌کنی.`,
+    tplink: `TP-Link: منوی Advanced ← NAT Forwarding ← Virtual Servers (یا Port Forwarding).`,
+    asus: `Asus: منوی WAN ← Virtual Server / Port Forwarding.`,
+    mikrotik: `MikroTik (RouterOS): IP ← Firewall ← NAT؛ یک قانون dstnat با Protocol=udp، Dst. Port=${port} و To Addresses=${ip}:${port} بساز.`,
+    huawei: `Huawei: Security ← NAT Forwarding ← Port Forwarding (یا Virtual Server).`,
+    dlink: `D-Link: Advanced ← Port Forwarding / Virtual Server.`,
+    linksys: `Linksys: Security ← Apps and Gaming ← Single Port Forwarding.`,
+    netgear: `Netgear: Advanced ← Advanced Setup ← Port Forwarding / Port Triggering.`,
+    fritz: `Fritz!Box: Internet ← Permit Access ← Port Sharing.`,
+  };
+  return (
+    hints[brand] ||
+    `نام این بخش در روترها فرق دارد: Port Forwarding، Virtual Server، NAT Forwarding، Port Mapping، Forwarding یا «بازکردن پورت». زیرمنوهای Advanced، NAT یا Network را بگرد.`
+  );
+}
+
+function routerGuideHtml(res, opts = {}) {
+  const d = state.dash || {};
+  const settings = d.settings || {};
+  const port = Number(res.port || settings.port || 51820);
+  const address = res.address || settings.router_address || "192.168.1.1";
+  const localIp = res.local_ip || (d.router && d.router.local_ip) || "192.168.1.100";
+  const mac = res.mac || (d.router && d.router.mac) || "";
+  const publicIp = d.host && !d.host.public_error ? d.host.public_ip || "" : "";
+  const hostUp = !!(d.host && d.host.tunnel_up);
+  const routerName = res.model || res.brand || res.router || address;
+  const brand = String(res.brand || "").toLowerCase();
+  const pageUrl = res.page_url || `http://${address}/`;
+  const login = String(res.login || "");
+  const loginLabel =
+    { basic: "ورود Basic", form: "فرم ورود وب", openwrt: "OpenWrt / LuCI", referer_cookie: "ورود با کوکی" }[login] || "";
+  const loginHint =
+    login === "basic"
+      ? `این روتر از ورود Basic استفاده می‌کند؛ مرورگر پنجرهٔ نام کاربری/رمز نشان می‌دهد. نام کاربری و رمز پنل روتر را وارد کن. اگر تغییرش نداده‌ای، معمولاً روی برچسب پشت یا زیر روتر نوشته شده است.`
+      : login === "form"
+        ? `صفحهٔ ورود فرم دارد؛ نام کاربری و رمز پنل روتر را وارد کن (معمولاً روی برچسب پشت روتر).`
+        : login === "openwrt"
+          ? `پنل OpenWrt/LuCI است؛ با نام کاربری root و رمز مدیریت وارد شو.`
+          : `نام کاربری و رمز پنل روتر را وارد کن. اگر نمی‌دانی، برچسب پشت یا زیر روتر را ببین.`;
+  const copyValue = `نام قانون: Dirin
+پروتکل: UDP
+پورت خارجی (WAN): ${port}
+پورت داخلی (LAN): ${port}
+IP داخلی: ${localIp}${mac ? `\nMAC: ${mac}` : ""}`;
+  const failure = opts.automaticFailed
+    ? `<div class="banner warn" style="margin:10px 0"><strong>بازکردن خودکار جواب نداد:</strong> ${esc(opts.reason || routerReasonFa(opts.rawReason))}. نگران نباش — با مراحل زیر خودت پورت را باز کن.</div>`
+    : `<div class="banner" style="margin:10px 0">اگر روتر UPnP یا NAT-PMP ندارد یا خودکار اجازه نداد، این مراحل را دنبال کن؛ همهٔ مقادیر لازم برای تو آماده است.</div>`;
+  return `
+    <h2>راهنمای بازکردن دستی پورت روی روتر</h2>
+    <div class="muted small">روتر: <strong>${esc(routerName)}</strong> · آدرس پنل: <span class="mono">${esc(address)}</span> · IP این کامپیوتر: <span class="mono">${esc(localIp)}</span> · پورت <span class="mono">${esc(String(port))}/UDP</span></div>
+    <div class="guide-chips">
+      <span class="chip accent">روتر: ${esc(routerName)}</span>
+      <span class="chip">آدرس پنل: ${esc(address)}</span>
+      <span class="chip">IP داخلی: ${esc(localIp)}</span>
+      <span class="chip">پورت UDP: ${esc(String(port))}</span>
+      ${loginLabel ? `<span class="chip">${esc(loginLabel)}</span>` : ""}
+    </div>
+    ${failure}
+    <div class="guide-box">
+      <div class="card-title-row"><h2 style="font-size:13px">این مقادیر را در پنل روتر وارد کن</h2></div>
+      <div class="guide-grid">
+        <div class="guide-field"><span>نام قانون</span><strong>Dirin</strong></div>
+        <div class="guide-field"><span>پروتکل</span><strong>UDP</strong></div>
+        <div class="guide-field"><span>پورت خارجی (WAN)</span><strong class="mono">${esc(String(port))}</strong></div>
+        <div class="guide-field"><span>پورت داخلی (LAN)</span><strong class="mono">${esc(String(port))}</strong></div>
+        <div class="guide-field wide"><span>IP داخلی (همین کامپیوتر)</span><strong class="mono">${esc(localIp)}</strong></div>
+        ${mac ? `<div class="guide-field wide"><span>MAC این کامپیوتر (برای رزرو IP)</span><strong class="mono">${esc(mac)}</strong></div>` : ""}
+      </div>
+      <pre class="code-box" id="guide-copy" style="white-space:pre-wrap;direction:rtl;text-align:right">${esc(copyValue)}</pre>
+      <div class="btn-row" style="margin-top:10px">
+        <button class="btn small primary" data-action="copy-el" data-target="guide-copy">کپی مشخصات</button>
+        <button class="btn small" data-action="open-url" data-url="${esc(pageUrl)}">باز کردن صفحهٔ روتر</button>
+      </div>
+    </div>
+
+    <div class="guide-step">
+      <div class="guide-num">۱</div>
+      <div>
+        <div class="guide-step-title">وارد پنل مدیریت روتر شو</div>
+        <div class="guide-step-body">در مرورگر آدرس <span class="mono">${esc(pageUrl)}</span> را باز کن (دکمهٔ «باز کردن صفحهٔ روتر» هم همین کار را می‌کند). ${esc(loginHint)} اگر مرورگر صفحه را باز نکرد، خودت آدرس <span class="mono">${esc(address)}</span> را در نوار آدرس بنویس. رمز پنل روتر معمولاً با رمز وای‌فای یکی نیست.</div>
+      </div>
+    </div>
+
+    <div class="guide-step">
+      <div class="guide-num">۲</div>
+      <div>
+        <div class="guide-step-title">بخش فوروارد پورت را پیدا کن</div>
+        <div class="guide-step-body">${esc(routerSectionHint(brand, port, localIp))} اگر گزینهٔ UPnP را دیدی می‌توانی روشنش کنی، اما قانون دستی زیر مطمئن‌تر است.</div>
+      </div>
+    </div>
+
+    <div class="guide-step">
+      <div class="guide-num">۳</div>
+      <div>
+        <div class="guide-step-title">یک قانون فوروارد جدید بساز</div>
+        <div class="guide-step-body">
+          <p style="margin:0 0 6px">روی <strong>Add / Add New / New Rule</strong> بزن و این مقادیر را وارد کن:</p>
+          <ul class="guide-list">
+            <li><strong>نام / Service:</strong> Dirin (اختیاری)</li>
+            <li><strong>Protocol:</strong> UDP — مهم است، TCP نباشد!</li>
+            <li><strong>External / WAN / Public Port:</strong> <span class="mono">${esc(String(port))}</span></li>
+            <li><strong>Internal / LAN / Private Port:</strong> <span class="mono">${esc(String(port))}</span></li>
+            <li><strong>Internal / Server IP:</strong> <span class="mono">${esc(localIp)}</span> — این IP همین کامپیوتر است؛ IP روتر (<span class="mono">${esc(address)}</span>) را وارد نکن.</li>
+            <li><strong>Remote Host / Source:</strong> خالی بگذار (یا Any)</li>
+            <li><strong>Enabled:</strong> تیک بزن، بعد <strong>Save / Apply</strong> را بزن.</li>
+          </ul>
+          <p style="margin:6px 0 0">اگر روتر «Port Range» خواست، هر دو عدد را <span class="mono">${esc(String(port))}</span> بگذار. اگر External Port و Internal Port جدا هستند، هر دو را یکی وارد کن.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="guide-step">
+      <div class="guide-num">۴</div>
+      <div>
+        <div class="guide-step-title">IP کامپیوتر را برای این روتر ثابت نگه دار (پیشنهادی)</div>
+        <div class="guide-step-body">تا بعد از ری‌استارت روتر یا کامپیوتر، IP عوض نشود و قانون از کار نیفتد: در بخش <strong>DHCP Reservation / Static DHCP / Address Reservation</strong> روتر، برای MAC ${mac ? `<span class="mono">${esc(mac)}</span>` : "این کامپیوتر"} آدرس <span class="mono">${esc(localIp)}</span> را رزرو کن. اگر این بخش را پیدا نکردی، در تنظیمات شبکهٔ کامپیوتر IP ثابت بده.</div>
+      </div>
+    </div>
+
+    <div class="guide-step">
+      <div class="guide-num">۵</div>
+      <div>
+        <div class="guide-step-title">پورت را تست کن</div>
+        <div class="guide-step-body">${hostUp ? "میزبانی الان روشن است." : `الان میزبانی روشن نیست؛ اول از صفحهٔ «میزبانی» دکمهٔ «شروع میزبانی» را بزن تا فایروال این کامپیوتر هم UDP <span class="mono">${esc(String(port))}</span> را باز کند.`} بعد از ذخیره در روتر، از یک شبکهٔ دیگر (مثلاً اینترنت گوشی) با کد D2 به میزبان وصل شو یا از طرف مقابل بخواه وصل شود. اگر تونل وصل شد و در صفحهٔ «عیب‌یابی» هندشیک/دستگاه آنلاین دیده شد، پورت درست باز شده است.</div>
+      </div>
+    </div>
+
+    <div class="guide-step">
+      <div class="guide-num">۶</div>
+      <div>
+        <div class="guide-step-title">اگر باز هم وصل نشد، این‌ها را چک کن</div>
+        <div class="guide-step-body">
+          <ul class="guide-list">
+            <li>پروتکل باید UDP باشد و پورت خارجی و داخلی هر دو <span class="mono">${esc(String(port))}</span>.</li>
+            <li>IP داخلی باید <span class="mono">${esc(localIp)}</span> باشد، نه IP روتر؛ اگر IP کامپیوتر عوض شده، از همین راهنما دوباره مقادیر را کپی کن.</li>
+            <li>فایروال خود کامپیوتر: دیرین هنگام شروع میزبانی UDP <span class="mono">${esc(String(port))}</span> را باز می‌کند؛ اگر فایروال دیگری داری، UDP <span class="mono">${esc(String(port))}</span> را اجازه بده.</li>
+            <li><strong>CGNAT یا دو NAT:</strong> اگر در صفحهٔ Status روتر آدرس WAN با IP عمومی دیرین ${publicIp ? `(<span class="mono">${esc(publicIp)}</span>)` : ""} یکی نیست یا آدرس WAN خصوصی است (10.x، 192.168.x، 172.16–31.x یا 100.64–100.127)، این روتر به‌تنهایی کافی نیست؛ باید از ISP IP عمومی بگیری، مودم را Bridge کنی یا روی روتر دوم هم فوروارد کنی.</li>
+            <li>اگر مودم و روتر جدا داری، قانون را روی هر دو بساز یا مودم را Bridge کن.</li>
+            <li>بعد از Save، اگر روتر گزینهٔ Reboot/Apply دارد اعمالش کن.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="guide-note">دیرین برای بازکردن خودکار فقط UPnP/NAT-PMP را امتحان می‌کند و وارد پنل روتر نمی‌شود؛ رمز روتر در تنظیمات فقط روی همین دستگاه ذخیره می‌شود و این راهنما از آن استفاده‌ای نمی‌کند.</div>
+    <div class="modal-actions">
+      <button class="btn ghost small" data-action="router-guide">به‌روزرسانی اطلاعات</button>
+      <button class="btn small" data-action="router-open">تلاش دوبارهٔ خودکار</button>
+      <button class="btn primary" data-action="close-modal">فهمیدم</button>
+    </div>
+  `;
+}
+
+function openRouterGuideWith(res, opts = {}) {
+  openModal(routerGuideHtml(res || {}, opts), "guide-modal");
+}
+
+async function openRouterGuide(opts = {}) {
+  openModal(
+    `<h2>راهنمای بازکردن دستی پورت روی روتر</h2><div class="muted" style="margin-top:8px">در حال شناسایی روتر و آماده‌سازی مقادیر راهنما…</div>`,
+    "guide-modal"
+  );
+  try {
+    const res = await invoke("router_guide", { address: opts.address || null, port: opts.port || null });
+    openRouterGuideWith(res, opts);
+  } catch (e) {
+    closeModal();
+    toast("خطا در راهنمای روتر: " + e, "bad", 5000);
+  }
+}
+
 function readFileBase64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -1417,34 +1612,40 @@ async function onAction(action, el) {
       break;
     }
     case "router-open": {
+      if (el.dataset.busy) return;
+      el.dataset.busy = "1";
       el.disabled = true;
       const old = el.textContent;
       el.textContent = "در حال بررسی روتر…";
+      let outcome = "error";
+      let guide = null;
+      let reason = "";
       try {
         const res = await invoke("router_open_port", { port: null });
-        if (res.ok) toast("پورت " + res.port + " روی روتر باز شد (" + (res.method || "خودکار") + ")", "ok", 4500);
-        else toast("روتر اجازه نداد: " + t(res.reason || "نامشخص") + " — راهنمای دستی نمایش داده شد", "warn", 5500);
+        if (res.ok) {
+          outcome = "ok";
+          toast("پورت " + res.port + " روی روتر باز شد (" + (res.method || "خودکار") + ")", "ok", 4500);
+        } else {
+          outcome = "failed";
+          guide = res.guide || null;
+          reason = routerReasonFa(res.reason);
+          toast("بازکردن خودکار جواب نداد: " + reason, "warn", 4500);
+        }
       } catch (e) {
-        toast("خطا: " + e, "bad");
+        toast("خطا در بررسی روتر: " + e, "bad", 4500);
       } finally {
+        delete el.dataset.busy;
         el.disabled = false;
         el.textContent = old;
         await refresh();
       }
+      if (outcome === "ok") closeModal();
+      else if (outcome === "failed" && guide) openRouterGuideWith(guide, { automaticFailed: true, reason });
+      else openRouterGuide({ automaticFailed: true });
       break;
     }
     case "router-guide": {
-      try {
-        const res = await invoke("router_guide", { address: null, port: null });
-        openModal(`
-          <h2>راهنمای بازکردن پورت روی روتر</h2>
-          <div class="muted small">روتر: ${esc(res.address)} · IP این دستگاه: ${esc(res.local_ip)} · پورت ${esc(res.port)} UDP</div>
-          <ol class="steps">${(res.steps || []).map((s) => `<li>${esc(t(s))}</li>`).join("")}</ol>
-          <div class="modal-actions"><button class="btn primary" data-action="close-modal">فهمیدم</button></div>
-        `);
-      } catch (e) {
-        toast("خطا: " + e, "bad");
-      }
+      await openRouterGuide();
       break;
     }
     case "firewall-probe": {

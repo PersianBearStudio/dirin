@@ -18,6 +18,12 @@ pub struct PortResult {
     pub ok: bool,
     pub method: String,
     pub router: String,
+    #[serde(default)]
+    pub brand: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub login: String,
     pub external_ip: String,
     pub reason: String,
     pub detail: String,
@@ -500,15 +506,18 @@ pub fn open_port(port: u16) -> PortResult {
             return opened;
         }
         let guess = probe_router(&local.gateway, 4);
-        let name = if !guess.brand.is_empty() {
-            guess.brand
-        } else if !guess.model.is_empty() {
-            guess.model
+        let name = if !guess.model.is_empty() {
+            guess.model.clone()
+        } else if !guess.brand.is_empty() {
+            guess.brand.clone()
         } else {
             local.gateway.clone()
         };
         let mut result = opened;
         result.router = name.clone();
+        result.brand = guess.brand.clone();
+        result.model = guess.model.clone();
+        result.login = guess.login.clone();
         result.reason = format!(
             "The router {name} has neither UPnP nor NAT-PMP; forward the port by hand"
         );
