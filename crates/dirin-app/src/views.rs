@@ -326,11 +326,11 @@ fn sidebar<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
         ]
         .spacing(1);
         if app.lang.is_fa() {
-            row![texts, icons::logo(pal.on_accent, pal.accent, 38.0)]
+            row![texts, icons::logo(38.0)]
                 .spacing(10)
                 .align_y(Alignment::Center)
         } else {
-            row![icons::logo(pal.on_accent, pal.accent, 38.0), texts]
+            row![icons::logo(38.0), texts]
                 .spacing(10)
                 .align_y(Alignment::Center)
         }
@@ -1172,7 +1172,7 @@ fn step_row<'a>(
 fn centered_loading<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     container(
         column![
-            icons::logo(pal.on_accent, pal.accent, 46.0),
+            icons::logo(46.0),
             text(t(app.lang, "Checking your network…", "در حال بررسی شبکه…"))
                 .size(15)
                 .color(pal.text),
@@ -2938,9 +2938,9 @@ fn about_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     ]
     .spacing(8);
     let hero: Row<'_, Message> = if app.lang.is_fa() {
-        row![hero_texts, icons::logo(pal.on_accent, pal.accent, 58.0)]
+        row![hero_texts, icons::logo(58.0)]
     } else {
-        row![icons::logo(pal.on_accent, pal.accent, 58.0), hero_texts]
+        row![icons::logo(58.0), hero_texts]
     }
     .spacing(16)
     .align_y(Alignment::Center);

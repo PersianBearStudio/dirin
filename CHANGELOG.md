@@ -18,7 +18,8 @@ machine yet.**
   server).
 - **Native Rust UI (iced + tiny-skia) with no WebView, browser engine or
   separate web page**: Dashboard, Hosting, Connect, People, Messenger,
-  Diagnostics, Settings and About pages, custom vector canvas icons, English
+  Diagnostics, Settings and About pages, custom vector canvas icons, the real
+  packaged Dirin app icon in the sidebar, loading screen and About hero, English
   default with a one-click Persian RTL switch from the top bar or Settings,
   dark/light/system themes, toasts and modals. The same interface is used on
   Linux and Windows.

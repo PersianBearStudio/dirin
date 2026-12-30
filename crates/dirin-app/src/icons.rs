@@ -1,5 +1,8 @@
+use std::sync::OnceLock;
+
 use iced::widget::canvas::{self, Frame, Geometry, LineCap, LineJoin, Path, Stroke};
-use iced::{Color, Element, Length, Point, Rectangle, Renderer, Theme};
+use iced::widget::image;
+use iced::{Color, ContentFit, Element, Length, Point, Rectangle, Renderer, Theme};
 
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +33,6 @@ pub enum IconKind {
     Wifi,
     Globe,
     ChevronDown,
-    Logo,
 }
 
 #[allow(dead_code)]
@@ -54,84 +56,20 @@ pub fn icon(kind: IconKind, color: Color, size: f32) -> Element<'static, crate::
     .into()
 }
 
-pub fn logo(color: Color, accent: Color, size: f32) -> Element<'static, crate::Message> {
-    canvas::Canvas::new(Logo { color, accent })
+pub fn logo(size: f32) -> Element<'static, crate::Message> {
+    static HANDLE: OnceLock<image::Handle> = OnceLock::new();
+    let handle = HANDLE
+        .get_or_init(|| {
+            image::Handle::from_bytes(
+                include_bytes!("../../../packaging/icons/dirin-256.png").as_slice(),
+            )
+        })
+        .clone();
+    image(handle)
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
+        .content_fit(ContentFit::Contain)
         .into()
-}
-
-struct Logo {
-    color: Color,
-    accent: Color,
-}
-
-impl<Message> canvas::Program<Message> for Logo {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: iced::mouse::Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let s = bounds.width.min(bounds.height) / 24.0;
-        let path = Path::new(|b| {
-            b.rounded_rectangle(
-                Point::new(1.0 * s, 1.0 * s),
-                iced::Size::new(22.0 * s, 22.0 * s),
-                (7.0 * s).into(),
-            );
-        });
-        frame.fill(&path, self.accent);
-        let stroke = Stroke {
-            style: canvas::Style::Solid(self.color),
-            width: 1.8 * s,
-            line_cap: LineCap::Round,
-            line_join: LineJoin::Round,
-            ..Default::default()
-        };
-        let waves = Path::new(|b| {
-            b.move_to(Point::new(5.5 * s, 9.0 * s));
-            b.bezier_curve_to(
-                Point::new(8.5 * s, 6.0 * s),
-                Point::new(10.5 * s, 12.0 * s),
-                Point::new(13.5 * s, 9.0 * s),
-            );
-            b.bezier_curve_to(
-                Point::new(15.5 * s, 7.0 * s),
-                Point::new(17.0 * s, 10.0 * s),
-                Point::new(18.5 * s, 9.0 * s),
-            );
-            b.move_to(Point::new(5.5 * s, 13.5 * s));
-            b.bezier_curve_to(
-                Point::new(8.5 * s, 10.5 * s),
-                Point::new(10.5 * s, 16.5 * s),
-                Point::new(13.5 * s, 13.5 * s),
-            );
-            b.bezier_curve_to(
-                Point::new(15.5 * s, 11.5 * s),
-                Point::new(17.0 * s, 14.5 * s),
-                Point::new(18.5 * s, 13.5 * s),
-            );
-            b.move_to(Point::new(5.5 * s, 18.0 * s));
-            b.bezier_curve_to(
-                Point::new(8.5 * s, 15.0 * s),
-                Point::new(10.5 * s, 21.0 * s),
-                Point::new(13.5 * s, 18.0 * s),
-            );
-            b.bezier_curve_to(
-                Point::new(15.5 * s, 16.0 * s),
-                Point::new(17.0 * s, 19.0 * s),
-                Point::new(18.5 * s, 18.0 * s),
-            );
-        });
-        frame.stroke(&waves, stroke);
-        vec![frame.into_geometry()]
-    }
 }
 
 impl<Message> canvas::Program<Message> for Icon {
@@ -176,11 +114,6 @@ impl<Message> canvas::Program<Message> for Icon {
             frame.stroke(&path, stroke);
         };
         match self.kind {
-            IconKind::Logo => {
-                rounded_stroke(&mut frame, 2.0, 2.0, 20.0, 20.0, 6.0);
-                line(&mut frame, 6.0, 9.0, 18.0, 9.0);
-                line(&mut frame, 6.0, 14.0, 18.0, 14.0);
-            }
             IconKind::Dashboard => {
                 rounded(&mut frame, 3.0, 3.0, 7.5, 7.5, 2.0);
                 rounded(&mut frame, 13.5, 3.0, 7.5, 7.5, 2.0);
