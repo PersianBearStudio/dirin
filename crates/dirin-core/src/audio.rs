@@ -249,12 +249,21 @@ where
     let (ready_tx, ready_rx) = mpsc::channel::<Result<u32, String>>();
 
     std::thread::spawn(move || {
+        let on_error = Arc::new(std::sync::Mutex::new(on_error));
+        let report = {
+            let on_error = on_error.clone();
+            move |msg: String| {
+                if let Ok(cb) = on_error.lock() {
+                    cb(msg);
+                }
+            }
+        };
         let host = cpal::default_host();
         let device = match host.default_input_device() {
             Some(d) => d,
             None => {
                 let _ = ready_tx.send(Err("no microphone device found".into()));
-                on_error("no microphone device found".into());
+                report("no microphone device found".into());
                 return;
             }
         };
@@ -262,7 +271,7 @@ where
             Ok(c) => c,
             Err(e) => {
                 let _ = ready_tx.send(Err(format!("microphone config: {e}")));
-                on_error(format!("microphone config: {e}"));
+                report(format!("microphone config: {e}"));
                 return;
             }
         };
@@ -271,7 +280,10 @@ where
         let in_rate = config.sample_rate.0;
         let channels = config.channels as usize;
         let _ = ready_tx.send(Ok(in_rate));
-        let err_fn = move |e| on_error(format!("microphone error: {e}"));
+        let err_fn = {
+            let report = report.clone();
+            move |e| report(format!("microphone error: {e}"))
+        };
         let tx2 = tx.clone();
         let stream_result = match sample_format {
             SampleFormat::F32 => device.build_input_stream(
@@ -316,19 +328,19 @@ where
                 None,
             ),
             other => {
-                on_error(format!("unsupported microphone sample format: {other:?}"));
+                report(format!("unsupported microphone sample format: {other:?}"));
                 return;
             }
         };
         let stream = match stream_result {
             Ok(s) => s,
             Err(e) => {
-                on_error(format!("cannot open microphone: {e}"));
+                report(format!("cannot open microphone: {e}"));
                 return;
             }
         };
         if let Err(e) = stream.play() {
-            on_error(format!("cannot start microphone: {e}"));
+            report(format!("cannot start microphone: {e}"));
             return;
         }
         let mut phase = 0.0f64;
@@ -380,12 +392,21 @@ pub fn start_playback(on_error: Box<dyn Fn(String) + Send>) -> Result<PlaybackHa
     let queue_thread = queue.clone();
 
     std::thread::spawn(move || {
+        let on_error = Arc::new(std::sync::Mutex::new(on_error));
+        let report = {
+            let on_error = on_error.clone();
+            move |msg: String| {
+                if let Ok(cb) = on_error.lock() {
+                    cb(msg);
+                }
+            }
+        };
         let host = cpal::default_host();
         let device = match host.default_output_device() {
             Some(d) => d,
             None => {
                 let _ = ready_tx.send(Err("no speaker device found".into()));
-                on_error("no speaker device found".into());
+                report("no speaker device found".into());
                 return;
             }
         };
@@ -393,7 +414,7 @@ pub fn start_playback(on_error: Box<dyn Fn(String) + Send>) -> Result<PlaybackHa
             Ok(c) => c,
             Err(e) => {
                 let _ = ready_tx.send(Err(format!("speaker config: {e}")));
-                on_error(format!("speaker config: {e}"));
+                report(format!("speaker config: {e}"));
                 return;
             }
         };
@@ -401,7 +422,10 @@ pub fn start_playback(on_error: Box<dyn Fn(String) + Send>) -> Result<PlaybackHa
         let out_rate = config.sample_rate.0;
         let channels = config.channels as usize;
         let _ = ready_tx.send(Ok((channels, out_rate)));
-        let err_fn = move |e| on_error(format!("speaker error: {e}"));
+        let err_fn = {
+            let report = report.clone();
+            move |e| report(format!("speaker error: {e}"))
+        };
         let q = queue_thread.clone();
         let stream_result = device.build_output_stream(
             &config,
@@ -423,12 +447,12 @@ pub fn start_playback(on_error: Box<dyn Fn(String) + Send>) -> Result<PlaybackHa
         let stream = match stream_result {
             Ok(s) => s,
             Err(e) => {
-                on_error(format!("cannot open speaker: {e}"));
+                report(format!("cannot open speaker: {e}"));
                 return;
             }
         };
         if let Err(e) = stream.play() {
-            on_error(format!("cannot start speaker: {e}"));
+            report(format!("cannot start speaker: {e}"));
             return;
         }
         while !stop_thread.load(Ordering::SeqCst) {
