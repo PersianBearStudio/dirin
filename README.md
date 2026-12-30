@@ -272,7 +272,7 @@ the Diagnostics page flags it.
 The Diagnostics page checks keys, tunnel state, public IP agreement, CGNAT,
 router port status and firewall state. **Check firewall (admin)** runs the
 privileged probe and shows IP forwarding, firewall manager, service state,
-config match and the exact rules Dirin would add. **Open port on router** tries
+config match and the exact rules Dirin would add. **Open port automatically** tries
 UPnP/NAT-PMP, records the result and opens the manual guide automatically on
 failure. The Diagnostics router card shows the detected router/panel address,
 this computer's LAN IP and the tunnel port, with a prominent **Manual
