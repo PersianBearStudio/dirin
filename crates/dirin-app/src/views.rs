@@ -5,6 +5,7 @@ use iced::widget::{
 use iced::{Alignment, Color, ContentFit, Element, Font, Length, Padding};
 
 use dirin_core::diagnose::{Check, PortInfo};
+use dirin_core::engine;
 use dirin_core::hostops::Probe;
 use dirin_core::router;
 
@@ -1194,6 +1195,137 @@ fn centered_loading<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     .into()
 }
 
+fn host_d2_card<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
+    let pal = *pal;
+    let endpoint = if !app.host_state.endpoint.is_empty() {
+        app.host_state.endpoint.clone()
+    } else if !app.snap.public.ip.is_empty() {
+        app.snap.public.ip.clone()
+    } else {
+        String::new()
+    };
+    let peers = app.host_state.enabled_peers();
+    let mut content = column![
+        text(
+            t(
+                app.lang,
+                "Guest connection codes (D2)",
+                "کدهای اتصال مهمان (D2)"
+            )
+        )
+        .size(15)
+        .font(semibold())
+        .color(pal.text),
+        label(
+            pal,
+            t(
+                app.lang,
+                "Each person has their own D2 code because it contains that device's private key and tunnel address. Copy it here and send it privately — you do not need to open People.",
+                "هر نفر کد D2 مخصوص خودش را دارد چون کلید خصوصی و آدرس تونل همان دستگاه داخلش است. همین‌جا کپی کن و خصوصی بفرست — لازم نیست به «افراد» بروی.",
+            ),
+        ),
+        column![
+            label(pal, t(app.lang, "Add a person (name)", "افزودن فرد (نام)")),
+            row![
+                input(
+                    pal,
+                    t(app.lang, "e.g. Sara's laptop", "مثلاً لپ‌تاپ سارا").as_str(),
+                    app.peer_name_input.as_str(),
+                    Message::PeerNameChanged,
+                ),
+                btn_icon(
+                    pal,
+                    IconKind::Plus,
+                    t(app.lang, "Add person", "افزودن فرد"),
+                    ButtonKind::Primary,
+                    Some(Message::PeerAdd),
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(5),
+    ]
+    .spacing(9);
+    if peers.is_empty() {
+        content = content.push(label(
+            pal,
+            t(
+                app.lang,
+                "No people yet. Add a name above and their private D2 code is created here immediately.",
+                "هنوز کسی اضافه نشده. نام را بالا وارد کن تا کد D2 اختصاصی‌اش همین‌جا ساخته شود.",
+            ),
+        ));
+    } else if endpoint.is_empty() {
+        content = content.push(banner(
+            pal,
+            BannerKind::Info,
+            t(
+                app.lang,
+                "Set the host address first",
+                "اول آدرس میزبان را تنظیم کن",
+            ),
+            t(
+                app.lang,
+                "Start hosting or refresh the public IP, or set the host address above; then every person's D2 code appears here.",
+                "میزبانی را شروع کن یا IP عمومی را بررسی کن، یا آدرس میزبان را بالا تنظیم کن؛ بعد کد D2 هر نفر اینجا نمایش داده می‌شود.",
+            ),
+        ));
+    } else {
+        let mut list = column![].spacing(8);
+        for peer in peers {
+            let mut item = row![
+                dot(pal.accent, 8.0),
+                column![
+                    text(peer.name.clone())
+                        .size(13)
+                        .font(semibold())
+                        .color(pal.text),
+                    text(format!(
+                        "{} · {}…",
+                        peer.ip,
+                        peer.id.chars().take(12).collect::<String>()
+                    ))
+                    .size(11)
+                    .font(mono())
+                    .color(pal.muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            match engine::profile_code(&app.settings, &app.host_state, peer, &endpoint) {
+                Ok(code) => {
+                    item = item
+                        .push(btn_icon(
+                            pal,
+                            IconKind::External,
+                            t(app.lang, "Show", "نمایش"),
+                            ButtonKind::Ghost,
+                            Some(Message::PeerCode {
+                                id: peer.id.clone(),
+                            }),
+                        ))
+                        .push(btn_icon(
+                            pal,
+                            IconKind::Copy,
+                            t(app.lang, "Copy D2", "کپی D2"),
+                            ButtonKind::Primary,
+                            Some(Message::Copy(code)),
+                        ));
+                }
+                Err(error) => {
+                    item = item.push(label(pal, tr_core(app.lang, &error)));
+                }
+            }
+            list = list.push(item);
+        }
+        content = content.push(list);
+    }
+    card(pal, content)
+}
+
 fn host_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     let pal = *pal;
     if app.loading && !app.dash_loaded {
@@ -1410,8 +1542,8 @@ fn host_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
                     pal,
                     t(
                         app.lang,
-                        "D1 only carries the IPv4 address and port for updating an existing guest; it has no keys or other settings. For a new person always send their D2 code from People.",
-                        "کد D1 فقط آدرس IPv4 و پورت را برای به‌روز کردن مهمان موجود دارد؛ کلید یا تنظیمات دیگری ندارد. برای فرد جدید همیشه کد D2 او را از «افراد» بفرست.",
+                        "D1 only carries the IPv4 address and port for updating an existing guest; it has no keys or other settings. For a new person send their D2 code from the Guest connection codes card below.",
+                        "کد D1 فقط آدرس IPv4 و پورت را برای به‌روز کردن مهمان موجود دارد؛ کلید یا تنظیمات دیگری ندارد. برای فرد جدید کد D2 او را از کارت «کدهای اتصال مهمان» پایین‌تر بفرست.",
                     ),
                 ),
             ]
@@ -1464,7 +1596,7 @@ fn host_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
             btn_icon(
                 pal,
                 IconKind::People,
-                t(app.lang, "Create D2 codes in People", "ساخت کد D2 در افراد"),
+                t(app.lang, "Manage people", "مدیریت افراد"),
                 ButtonKind::Secondary,
                 Some(Message::Navigate(Page::People)),
             ),
@@ -1483,6 +1615,7 @@ fn host_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
         .spacing(8),
     );
     col = col.push(card(pal, address_card));
+    col = col.push(card(pal, host_d2_card(app, &pal)));
     col = col.push(card(pal, firewall_card(app, &pal)));
 
     scrollable(col)

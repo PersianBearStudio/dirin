@@ -41,8 +41,10 @@ to drift from the core.
   host address (IPv4 or hostname), tunnel port, host key, the guest's private
   key, tunnel address, MTU, LAN/Route All, DNS, keepalive, host name and the
   messenger port/state. Pasting it in Connect sets up the tunnel, DNS,
-  messenger port and firewall with no manual Settings work. D1 remains a short
-  IPv4-only address-update code; D2 can also update an existing profile.
+  messenger port and firewall with no manual Settings work. Hosting has a
+  **Guest connection codes (D2)** card with Add person, Show and Copy D2 for
+  every person, so you do not need to open People to copy a code. D1 remains a
+  short IPv4-only address-update code; D2 can also update an existing profile.
 - **Router and firewall help**: automatic UPnP/NAT-PMP port opening, a router
   settings check (mapping target, external IP, double NAT), a verified manual
   guide with official vendor sources (and an honest generic path when no
@@ -191,8 +193,11 @@ example by the workflow) and placed in `build/windows/`. See
    codes are rebuilt with it.
 2. Open **People**, enter a name and press **Add person**. Repeat for every
    device or person.
-3. Press **D2 code** next to a person. In the code window you can edit the host
-   address inside the code, then press **Copy D2 code** and send it privately.
+3. Copy each person's D2 code directly from the **Guest connection codes (D2)**
+   card on **Hosting** (you can also add a person and press **Show**/**Copy D2**
+   there), or press **D2 code** next to a person in **People**. In the code
+   window you can edit the host address inside the code, then press **Copy D2
+   code** and send it privately.
 4. Open **Hosting** and press **Start hosting** (or **Re-apply / repair
    firewall**). Approve the administrator prompt.
 5. Press **Open port automatically**; if automatic UPnP/NAT-PMP opening fails,

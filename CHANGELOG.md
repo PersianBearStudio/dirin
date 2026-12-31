@@ -39,6 +39,11 @@ machine yet.**
   all of it automatically, including the messenger port and guest firewall
   rule, so the guest needs no manual Settings entry; D1 remains a short
   IPv4-only address-update code and D2 can also refresh a full profile.
+- **D2 codes directly on Hosting**: a **Guest connection codes (D2)** card on
+  Hosting lists every enabled person with **Show** and **Copy D2** buttons and
+  an inline **Add person** field, so a code can be copied without opening
+  People; each person still has their own code because it carries that
+  device's private key and tunnel address.
 - **Platform-specific About and sidebar**: the installed version and only the
   current platform label are shown (Linux builds do not show "Windows Beta",
   Windows builds do), and About documents the native Rust/iced UI.
