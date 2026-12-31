@@ -37,6 +37,12 @@ to drift from the core.
   be edited on Hosting, and the endpoint inside a D2 code can be changed before
   copying it; D1 and D2 codes and configs are rebuilt with the new address.
   Copy buttons sit next to every code, key and guide value.
+- **One-code onboarding (D2)**: a D2 code carries everything a guest needs —
+  host address (IPv4 or hostname), tunnel port, host key, the guest's private
+  key, tunnel address, MTU, LAN/Route All, DNS, keepalive, host name and the
+  messenger port/state. Pasting it in Connect sets up the tunnel, DNS,
+  messenger port and firewall with no manual Settings work. D1 remains a short
+  IPv4-only address-update code; D2 can also update an existing profile.
 - **Router and firewall help**: automatic UPnP/NAT-PMP port opening, a router
   settings check (mapping target, external IP, double NAT), a verified manual
   guide with official vendor sources (and an honest generic path when no
@@ -89,13 +95,16 @@ flowchart LR
   IP. The host relays frames between guests so every enabled device can reach
   every other device.
 - A **guest** joins with a D2 profile code (or a `dirin.conf`), which carries
-  the endpoint, both keys, the tunnel address, MTU and routes. The guest
-  listener also binds only to its tunnel address.
-- **D1 codes** carry only the endpoint and port; they need the host public key
-  (or a config file) and are mainly used to update the address of an existing
-  guest profile without changing keys.
+  the endpoint, both keys, the tunnel address, MTU, routes, DNS, keepalive,
+  host name and the messenger port/state. The guest listener also binds only
+  to its tunnel address.
+- **D1 codes** carry only the IPv4 endpoint and port; they need the host public
+  key (or a config file) and are a short way to update the address of an
+  existing guest profile without changing keys. They cannot onboard a new
+  guest.
 - **D2 codes** are complete profiles for one person. They contain that
-  person's private key, so send them only to that person.
+  person's private key, so send them only to that person. D2 can also replace
+  D1 for updates by refreshing the whole profile, but it is longer.
 
 ## Requirements
 
@@ -194,19 +203,23 @@ example by the workflow) and placed in `build/windows/`. See
    NAT/CGNAT is present.
 6. If the host IP changes, edit the host address on **Hosting** and press
    **Update address**; D1/D2 codes and configs are rebuilt with the new
-   address.
+   address (D2 accepts an IPv4 address or hostname; D1 is IPv4-only).
 7. Optionally press **Client bundle** to create `~/Dirin/Dirin-Client/` with the
    host config, one config per person and their D2 codes.
 
 ### Guest (Linux or Windows — same steps)
 
 1. Open **Connect** and paste a D2 code, or load a `dirin.conf` file, then press
-   **Connect**. Approve the administrator prompt.
+   **Connect**. Approve the administrator prompt. A D2 code imports every
+   setting automatically (endpoint, keys, tunnel address, MTU, LAN/Route All,
+   DNS, keepalive, host name and messenger port/state); there is nothing else
+   to fill in by hand.
 2. The tunnel comes up and the messenger starts automatically.
 3. To reconnect later, press **Reconnect saved**.
-4. If the host's public IP changes, enter a new D1/D2 code or `IP:port` under
-   **Change host address without changing keys** and press **Update and
-   reconnect**; keys are kept and the config is updated.
+4. If the host's public IP changes, enter a new D1 code or `IP:port` under
+   **Change host address without changing keys** to update only the address
+   (keys stay), or paste a new D2 code to refresh the whole profile including
+   DNS and messenger settings.
 
 ### Messenger
 

@@ -28,7 +28,11 @@ Rust round-trip: **6/6** (`crates/dirin-core/tests/d2_test.rs`, case data in
 4. re-encodes the profile and checks that it matches the fixture code.
 
 A second test checks that the D1 address-only codec still encodes and decodes
-an endpoint and port and is distinguished from D2 profiles.
+an endpoint and port, matches the 1.x layout, accepts the brief 2.0.0
+peer-signed variant, and is distinguished from D2 profiles. Additional tests
+cover the extended D2 v3 profile (IPv4 or hostname endpoint, DNS, keepalive,
+host name and messenger port/state), engine export of all settings, and guest
+`prepare_join` reading everything from one code.
 
 ## Running the checks
 

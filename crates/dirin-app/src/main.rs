@@ -18,7 +18,7 @@ use iced::{Subscription, Task};
 
 use dirin_core::diagnose::{self, Check, PortInfo};
 use dirin_core::engine;
-use dirin_core::guest::{self, GuestProfile, GUEST_IFACE};
+use dirin_core::guest::{self, GuestProfile};
 use dirin_core::hostops::{self, Probe};
 use dirin_core::messenger::{self, ChatMessage, Contact, Messenger, MessengerEvent};
 use dirin_core::netinfo;
@@ -2459,56 +2459,17 @@ impl Default for App {
 }
 
 fn guest_join_worker(code: String) -> Result<String, String> {
-    let input = code.trim().to_string();
-    let text = if input.is_empty() {
-        let saved = guest::load_saved_config();
-        if saved.trim().is_empty() {
-            return Err("Paste a D2 code or dirin.conf first".into());
-        }
-        saved
-    } else {
-        let parsed = guest::parse_input(&input, "", 0);
-        if !parsed.ok {
-            return Err(if parsed.error.is_empty() {
-                "Could not read that code".into()
-            } else {
-                parsed.error
-            });
-        }
-        if parsed.text.trim().is_empty() {
-            return Err("That code only carries the address. Use a D2 code or dirin.conf".into());
-        }
-        parsed.text
-    };
-    let info = guest::inspect_config(&text);
-    if !info.ok {
-        return Err(if info.error.is_empty() {
-            "The config is missing a key or address".into()
-        } else {
-            info.error
-        });
+    let prepared = guest::prepare_join(&code)?;
+    guest::save_profile(&prepared.profile)?;
+    guest::save_saved_config(&prepared.config)?;
+    if prepared.apply_settings {
+        guest::apply_profile_settings(&prepared.profile)?;
     }
-    let values = guest::read_config(&text);
-    let profile = GuestProfile {
-        endpoint: info.endpoint.clone(),
-        port: info.port,
-        host_public: values.get("public_key").cloned().unwrap_or_default(),
-        allowed: values.get("allowed_ips").cloned().unwrap_or_default(),
-        subnet: guest::subnet_of(values.get("address").map(|s| s.as_str()).unwrap_or("")),
-        host_name: values.get("comment").cloned().unwrap_or_default(),
-        interface: GUEST_IFACE.into(),
-        code: input.clone(),
-        saved_at: netinfo::now(),
-        source: if input.is_empty() {
-            "saved".into()
-        } else {
-            info.source.clone()
-        },
-    };
-    guest::save_profile(&profile)?;
-    guest::save_saved_config(&text)?;
-    guest::install_config(&text)?;
-    Ok(format!("{}:{}", profile.endpoint, profile.port))
+    guest::install_config(&prepared.config)?;
+    Ok(format!(
+        "{}:{}",
+        prepared.profile.endpoint, prepared.profile.port
+    ))
 }
 
 fn guest_change_worker(code: String) -> Result<String, String> {
@@ -2516,11 +2477,24 @@ fn guest_change_worker(code: String) -> Result<String, String> {
     if saved.trim().is_empty() {
         return Err("There is no saved guest config yet".into());
     }
-    let mut profile = guest::load_profile();
     let input = code.trim();
     if input.is_empty() {
         return Err("Enter the new D1/D2 code or address".into());
     }
+    if dirin_core::sharecode::looks_like_profile(input) {
+        let prepared = guest::prepare_join(input)?;
+        guest::save_profile(&prepared.profile)?;
+        guest::save_saved_config(&prepared.config)?;
+        if prepared.apply_settings {
+            guest::apply_profile_settings(&prepared.profile)?;
+        }
+        guest::install_config(&prepared.config)?;
+        return Ok(format!(
+            "{}:{}",
+            prepared.profile.endpoint, prepared.profile.port
+        ));
+    }
+    let mut profile = guest::load_profile();
     let parsed = guest::parse_input(input, &profile.host_public, 0);
     if !parsed.ok {
         return Err(if parsed.error.is_empty() {

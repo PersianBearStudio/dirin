@@ -42,10 +42,30 @@ pub struct GuestProfile {
     pub saved_at: f64,
     #[serde(default)]
     pub source: String,
+    #[serde(default)]
+    pub dns: String,
+    #[serde(default = "default_keepalive")]
+    pub keepalive: u16,
+    #[serde(default = "default_messenger_enabled")]
+    pub messenger_enabled: bool,
+    #[serde(default = "default_messenger_port")]
+    pub messenger_port: u16,
 }
 
 fn default_guest_iface() -> String {
     GUEST_IFACE.into()
+}
+
+fn default_keepalive() -> u16 {
+    25
+}
+
+fn default_messenger_enabled() -> bool {
+    true
+}
+
+fn default_messenger_port() -> u16 {
+    51821
 }
 
 impl Default for GuestProfile {
@@ -61,6 +81,10 @@ impl Default for GuestProfile {
             code: String::new(),
             saved_at: 0.0,
             source: String::new(),
+            dns: String::new(),
+            keepalive: default_keepalive(),
+            messenger_enabled: default_messenger_enabled(),
+            messenger_port: default_messenger_port(),
         }
     }
 }
@@ -141,7 +165,7 @@ pub fn host_ip_of(address: &str) -> String {
     Ipv4Addr::from(network.wrapping_add(1)).to_string()
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportResult {
     pub ok: bool,
     pub source: String,
@@ -154,6 +178,34 @@ pub struct ImportResult {
     pub summary: String,
     pub error: String,
     pub text: String,
+    pub dns: String,
+    pub keepalive: u16,
+    pub messenger_enabled: bool,
+    pub messenger_port: u16,
+    pub host_name: String,
+}
+
+impl Default for ImportResult {
+    fn default() -> Self {
+        ImportResult {
+            ok: false,
+            source: String::new(),
+            endpoint: String::new(),
+            port: 0,
+            host_public: String::new(),
+            address: String::new(),
+            allowed: String::new(),
+            subnet: String::new(),
+            summary: String::new(),
+            error: String::new(),
+            text: String::new(),
+            dns: String::new(),
+            keepalive: default_keepalive(),
+            messenger_enabled: default_messenger_enabled(),
+            messenger_port: default_messenger_port(),
+            host_name: String::new(),
+        }
+    }
 }
 
 fn endpoint_parts(endpoint: &str) -> (String, u16) {
@@ -188,6 +240,14 @@ pub fn inspect_config(text: &str) -> ImportResult {
         result.error = "The file has no endpoint; enter the host address with a code".into();
         return result;
     }
+    let host_name = text
+        .lines()
+        .find_map(|line| {
+            let line = line.trim();
+            let rest = line.strip_prefix("# Dirin host (")?;
+            rest.strip_suffix(')').map(|name| name.trim().to_string())
+        })
+        .unwrap_or_default();
     result.ok = true;
     result.source = "file".into();
     result.endpoint = endpoint;
@@ -196,6 +256,12 @@ pub fn inspect_config(text: &str) -> ImportResult {
     result.address = address.clone();
     result.allowed = values.get("allowed_ips").cloned().unwrap_or_default();
     result.subnet = subnet_of(&address);
+    result.dns = values.get("dns").cloned().unwrap_or_default();
+    result.keepalive = values
+        .get("keepalive")
+        .and_then(|value| value.trim().parse::<u16>().ok())
+        .unwrap_or_else(default_keepalive);
+    result.host_name = host_name;
     result.summary = format!("{}:{}", result.endpoint, result.port);
     result
 }
@@ -225,22 +291,24 @@ pub fn parse_input(text: &str, expected_host_public: &str, peers: usize) -> Impo
     }
     if sharecode::looks_like_profile(value) {
         return match sharecode::decode_profile(value) {
-            Ok(profile) => {
-                let out = ImportResult {
-                    ok: true,
-                    source: "code".into(),
-                    endpoint: profile.endpoint.clone(),
-                    port: profile.port,
-                    host_public: profile.host_public.clone(),
-                    address: profile.address.clone(),
-                    allowed: profile.allowed_ips(),
-                    subnet: subnet_of(&profile.address),
-                    summary: format!("{}:{}", profile.endpoint, profile.port),
-                    text: profile.conf_text(),
-                    ..Default::default()
-                };
-                out
-            }
+            Ok(profile) => ImportResult {
+                ok: true,
+                source: "code".into(),
+                endpoint: profile.endpoint.clone(),
+                port: profile.port,
+                host_public: profile.host_public.clone(),
+                address: profile.address.clone(),
+                allowed: profile.allowed_ips(),
+                subnet: subnet_of(&profile.address),
+                summary: format!("{}:{}", profile.endpoint, profile.port),
+                dns: profile.dns.clone(),
+                keepalive: profile.keepalive,
+                messenger_enabled: profile.messenger_enabled,
+                messenger_port: profile.messenger_port,
+                host_name: profile.host_name.clone(),
+                text: profile.conf_text(),
+                ..Default::default()
+            },
             Err(err) => ImportResult {
                 error: err.0,
                 ..Default::default()
@@ -250,7 +318,9 @@ pub fn parse_input(text: &str, expected_host_public: &str, peers: usize) -> Impo
     if value.contains("[Interface]") && value.contains("[Peer]") {
         return inspect_config(value);
     }
-    if sharecode::looks_like_code(value) || sharecode::normalise(value).starts_with(sharecode::PREFIX) {
+    if sharecode::looks_like_code(value)
+        || sharecode::normalise(value).starts_with(sharecode::PREFIX)
+    {
         if expected_host_public.is_empty() {
             return ImportResult {
                 error: "The code only carries the address. You also need the host public key or their config file.".into(),
@@ -261,10 +331,10 @@ pub fn parse_input(text: &str, expected_host_public: &str, peers: usize) -> Impo
             Ok((ip, port)) => ImportResult {
                 ok: true,
                 source: "code".into(),
-                endpoint: ip,
+                endpoint: ip.clone(),
                 port,
                 host_public: expected_host_public.to_string(),
-                summary: format!("{}:{}", "", port),
+                summary: format!("{ip}:{port}"),
                 ..Default::default()
             },
             Err(err) => ImportResult {
@@ -328,11 +398,28 @@ fn helper_call(action: &str, extra: &[&str]) -> Result<(), String> {
     if code == 0 {
         Ok(())
     } else {
-        Err(out.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect())
+        Err(out
+            .trim()
+            .chars()
+            .rev()
+            .take(300)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect())
     }
 }
 
 fn guest_messenger_port() -> u16 {
+    let profile = load_profile();
+    if profile.ready() {
+        if !profile.messenger_enabled {
+            return 0;
+        }
+        if profile.messenger_port >= 1024 {
+            return profile.messenger_port;
+        }
+    }
     let settings = crate::settings::Settings::load();
     if settings.messenger_enabled {
         settings.messenger_port
@@ -360,7 +447,10 @@ pub fn install_config(text: &str) -> Result<(), String> {
     let iface = GUEST_IFACE;
     let port = guest_messenger_port().to_string();
     let subnet = guest_subnet(text);
-    helper_call("guest-up", &[&conf.to_string_lossy(), iface, &port, &subnet])
+    helper_call(
+        "guest-up",
+        &[&conf.to_string_lossy(), iface, &port, &subnet],
+    )
 }
 
 pub fn stop_tunnel() -> Result<(), String> {
@@ -395,7 +485,9 @@ pub fn tunnel_state(profile: &GuestProfile) -> TunnelState {
         for row in netinfo::peer_handshake(&iface) {
             if row.public_key == host_key {
                 ago = row.seconds_ago;
-                online = ago.map(|s| s >= 0 && s < HANDSHAKE_MAX_AGE).unwrap_or(false);
+                online = ago
+                    .map(|s| s >= 0 && s < HANDSHAKE_MAX_AGE)
+                    .unwrap_or(false);
                 break;
             }
         }
@@ -416,10 +508,173 @@ pub fn profile_from_code(code: &str) -> Result<GuestProfile, String> {
         host_public: profile.host_public.clone(),
         allowed: profile.allowed_ips(),
         subnet: subnet_of(&profile.address),
-        host_name: String::new(),
+        host_name: profile.host_name.clone(),
         interface: GUEST_IFACE.into(),
         code: code.to_string(),
         saved_at: now_secs(),
         source: "code".into(),
+        dns: profile.dns.clone(),
+        keepalive: profile.keepalive,
+        messenger_enabled: profile.messenger_enabled,
+        messenger_port: profile.messenger_port,
     })
+}
+
+/// What one guest join prepares from a D2 code, a config file or the saved
+/// config.
+#[derive(Debug, Clone)]
+pub struct PreparedJoin {
+    pub profile: GuestProfile,
+    pub config: String,
+    pub apply_settings: bool,
+}
+
+/// Decode the code/config and build the complete guest profile. For a D2
+/// profile every field (including DNS, keepalive, messenger port and host
+/// name) comes from the code; for a `dirin.conf` file the local messenger
+/// settings are kept.
+pub fn prepare_join(input: &str) -> Result<PreparedJoin, String> {
+    let trimmed = input.trim();
+    let from_d2 = sharecode::looks_like_profile(trimmed);
+    let existing = load_profile();
+    let settings = crate::settings::Settings::load();
+    let (source, parsed, text) = if trimmed.is_empty() {
+        let saved = load_saved_config();
+        if saved.trim().is_empty() {
+            return Err("Paste a D2 code or dirin.conf first".into());
+        }
+        let info = inspect_config(&saved);
+        if !info.ok {
+            return Err(if info.error.is_empty() {
+                "The config is missing a key or address".into()
+            } else {
+                info.error
+            });
+        }
+        (String::from("saved"), info, saved)
+    } else {
+        let parsed = parse_input(trimmed, "", 0);
+        if !parsed.ok {
+            return Err(if parsed.error.is_empty() {
+                "Could not read that code".into()
+            } else {
+                parsed.error
+            });
+        }
+        if parsed.text.trim().is_empty() {
+            return Err("That code only carries the address. Use a D2 code or dirin.conf".into());
+        }
+        let mut info = inspect_config(&parsed.text);
+        if !info.ok {
+            return Err(if info.error.is_empty() {
+                "The config is missing a key or address".into()
+            } else {
+                info.error
+            });
+        }
+        if from_d2 {
+            info.dns = parsed.dns.clone();
+            info.keepalive = parsed.keepalive;
+            info.messenger_enabled = parsed.messenger_enabled;
+            info.messenger_port = parsed.messenger_port;
+            info.host_name = parsed.host_name.clone();
+        }
+        (parsed.source.clone(), info, parsed.text.clone())
+    };
+    let values = read_config(&text);
+    let (host_name, dns, keepalive, messenger_enabled, messenger_port) = if from_d2 {
+        (
+            parsed.host_name.clone(),
+            parsed.dns.clone(),
+            parsed.keepalive,
+            parsed.messenger_enabled,
+            parsed.messenger_port,
+        )
+    } else if trimmed.is_empty() && existing.ready() {
+        (
+            if parsed.host_name.is_empty() {
+                existing.host_name.clone()
+            } else {
+                parsed.host_name.clone()
+            },
+            if parsed.dns.is_empty() {
+                existing.dns.clone()
+            } else {
+                parsed.dns.clone()
+            },
+            parsed.keepalive,
+            existing.messenger_enabled,
+            if existing.messenger_port >= 1024 {
+                existing.messenger_port
+            } else {
+                settings.messenger_port
+            },
+        )
+    } else {
+        (
+            parsed.host_name.clone(),
+            parsed.dns.clone(),
+            parsed.keepalive,
+            settings.messenger_enabled,
+            settings.messenger_port,
+        )
+    };
+    let profile = GuestProfile {
+        endpoint: parsed.endpoint.clone(),
+        port: parsed.port,
+        host_public: values
+            .get("public_key")
+            .cloned()
+            .unwrap_or_else(|| parsed.host_public.clone()),
+        allowed: values
+            .get("allowed_ips")
+            .cloned()
+            .unwrap_or_else(|| parsed.allowed.clone()),
+        subnet: if parsed.subnet.is_empty() {
+            subnet_of(values.get("address").map(|s| s.as_str()).unwrap_or(""))
+        } else {
+            parsed.subnet.clone()
+        },
+        host_name,
+        interface: GUEST_IFACE.into(),
+        code: if trimmed.is_empty() {
+            existing.code.clone()
+        } else {
+            trimmed.to_string()
+        },
+        saved_at: now_secs(),
+        source: if trimmed.is_empty() {
+            "saved".into()
+        } else {
+            source
+        },
+        dns,
+        keepalive,
+        messenger_enabled,
+        messenger_port,
+    };
+    Ok(PreparedJoin {
+        profile,
+        config: text,
+        apply_settings: from_d2,
+    })
+}
+
+/// Apply the host's messenger port and enabled state from a D2 profile so the
+/// guest's listener and firewall match the host without manual Settings work.
+pub fn apply_profile_settings(profile: &GuestProfile) -> Result<(), String> {
+    let mut settings = crate::settings::Settings::load();
+    let mut changed = false;
+    if profile.messenger_port >= 1024 && settings.messenger_port != profile.messenger_port {
+        settings.messenger_port = profile.messenger_port;
+        changed = true;
+    }
+    if settings.messenger_enabled != profile.messenger_enabled {
+        settings.messenger_enabled = profile.messenger_enabled;
+        changed = true;
+    }
+    if changed {
+        settings.save();
+    }
+    Ok(())
 }

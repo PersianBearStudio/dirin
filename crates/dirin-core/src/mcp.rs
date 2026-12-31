@@ -15,13 +15,15 @@ use serde_json::{json, Value};
 
 use crate::diagnose::{self, PortInfo};
 use crate::engine;
-use crate::guest::{self, GuestProfile, GUEST_IFACE};
+use crate::guest;
 use crate::messenger::{self, Contact, Messenger, MessengerEvent};
 use crate::paths;
 use crate::router;
 use crate::settings::Settings;
 use crate::state::State;
-use crate::{hostops, APP_NAME, LICENSE_NAME, ORG_GITHUB_URL, ORG_NAME, ORG_WEBSITE_URL, REPO_URL, VERSION};
+use crate::{
+    hostops, APP_NAME, LICENSE_NAME, ORG_GITHUB_URL, ORG_NAME, ORG_WEBSITE_URL, REPO_URL, VERSION,
+};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -659,43 +661,25 @@ fn tool_peer_list() -> Result<Value, String> {
 
 fn tool_guest_join(args: &Value) -> Result<Value, String> {
     let code = arg_str(args, "code").ok_or_else(|| "code is required".to_string())?;
-    let parsed = guest::parse_input(&code, "", 0);
-    if !parsed.ok {
-        return Err(if parsed.error.is_empty() {
-            "Could not read that code".into()
-        } else {
-            parsed.error
-        });
+    let prepared = guest::prepare_join(&code)?;
+    guest::save_profile(&prepared.profile)?;
+    guest::save_saved_config(&prepared.config)?;
+    if prepared.apply_settings {
+        guest::apply_profile_settings(&prepared.profile)?;
     }
-    if parsed.text.trim().is_empty() {
-        return Err("That code only has an address; use a D2 code or dirin.conf".into());
-    }
-    let info = guest::inspect_config(&parsed.text);
-    if !info.ok {
-        return Err(info.error);
-    }
-    let values = guest::read_config(&parsed.text);
-    let profile = GuestProfile {
-        endpoint: info.endpoint.clone(),
-        port: info.port,
-        host_public: values.get("public_key").cloned().unwrap_or_default(),
-        allowed: values.get("allowed_ips").cloned().unwrap_or_default(),
-        subnet: guest::subnet_of(values.get("address").map(|s| s.as_str()).unwrap_or("")),
-        host_name: values.get("comment").cloned().unwrap_or_default(),
-        interface: GUEST_IFACE.into(),
-        code: code.clone(),
-        saved_at: now_secs(),
-        source: parsed.source.clone(),
-    };
-    guest::save_profile(&profile)?;
-    guest::save_saved_config(&parsed.text)?;
-    guest::install_config(&parsed.text)?;
+    guest::install_config(&prepared.config)?;
+    let values = guest::read_config(&prepared.config);
     Ok(json!({
         "ok": true,
-        "endpoint": profile.endpoint,
-        "port": profile.port,
+        "endpoint": prepared.profile.endpoint,
+        "port": prepared.profile.port,
         "address": values.get("address").cloned().unwrap_or_default(),
-        "subnet": profile.subnet,
+        "subnet": prepared.profile.subnet,
+        "host_name": prepared.profile.host_name,
+        "dns": prepared.profile.dns,
+        "keepalive": prepared.profile.keepalive,
+        "messenger_enabled": prepared.profile.messenger_enabled,
+        "messenger_port": prepared.profile.messenger_port,
     }))
 }
 
@@ -980,7 +964,10 @@ fn sanitize_token(value: &str, fallback: &str) -> String {
 }
 
 fn room_name(args: &Value) -> String {
-    sanitize_token(&arg_str(args, "room").unwrap_or_else(|| "lobby".into()), "lobby")
+    sanitize_token(
+        &arg_str(args, "room").unwrap_or_else(|| "lobby".into()),
+        "lobby",
+    )
 }
 
 fn agent_name(state: &McpState, args: &Value) -> String {
@@ -997,7 +984,8 @@ fn room_dir(room: &str) -> PathBuf {
 fn ensure_room(room: &str) -> Result<PathBuf, String> {
     let dir = room_dir(room);
     fs::create_dir_all(dir.join("members")).map_err(|e| format!("cannot create LAN room: {e}"))?;
-    fs::create_dir_all(dir.join("files")).map_err(|e| format!("cannot create LAN room files: {e}"))?;
+    fs::create_dir_all(dir.join("files"))
+        .map_err(|e| format!("cannot create LAN room files: {e}"))?;
     Ok(dir)
 }
 

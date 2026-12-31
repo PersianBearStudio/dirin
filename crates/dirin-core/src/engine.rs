@@ -658,6 +658,11 @@ pub fn profile_code(
         },
         share_lan: settings.share_lan,
         route_all: settings.route_all,
+        dns: settings.dns.trim().to_string(),
+        keepalive: settings.keepalive,
+        messenger_enabled: settings.messenger_enabled,
+        messenger_port: settings.messenger_port,
+        host_name: settings.peer_name.trim().to_string(),
     };
     sharecode::encode_profile(&profile).map_err(|e| e.to_string())
 }

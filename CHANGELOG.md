@@ -33,6 +33,12 @@ machine yet.**
   Hosting and the endpoint inside a D2 code can be changed before copying;
   configs and D1/D2 codes are rebuilt with the new address, and copy buttons
   sit next to codes, keys and guide values.
+- **Complete one-code D2 profiles**: D2 codes now carry DNS, keepalive, host
+  name, messenger port/enabled state and an IPv4 or hostname endpoint in a
+  backward-compatible v3 format (old v2 codes still decode). Connect applies
+  all of it automatically, including the messenger port and guest firewall
+  rule, so the guest needs no manual Settings entry; D1 remains a short
+  IPv4-only address-update code and D2 can also refresh a full profile.
 - **Platform-specific About and sidebar**: the installed version and only the
   current platform label are shown (Linux builds do not show "Windows Beta",
   Windows builds do), and About documents the native Rust/iced UI.
@@ -101,7 +107,7 @@ machine yet.**
   rules in the firewalld `dirin` zone are removed.
 - D1 address-only codes are supported again for updating the host address of an
   existing guest profile without changing keys; D2 remains the full-profile
-  code.
+  code and can also update the whole profile.
 - Public IP detection queries witnesses in parallel with short timeouts and a
   20 s cache; default-route parsing skips `0.0.0.0` gateways and sorts by
   metric.
@@ -113,6 +119,10 @@ machine yet.**
 
 ### Fixed
 
+- **D1 address updates**: D1 now uses the 1.x layout (no hidden peer count in
+  the MAC), so a guest can decode the short address-update code again; old
+  2.0.0 peer-signed D1 codes are still accepted. D2 codes with hostname
+  endpoints also work now instead of failing IPv4 validation.
 - **Firewall check works on GNOME/KDE**: privilege escalation now prefers
   `pkexec` when available instead of deciding from `pgrep polkit.*agent` (which
   missed GNOME's built-in polkit agent and fell back to `sudo -n`, failing with

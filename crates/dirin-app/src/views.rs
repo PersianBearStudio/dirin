@@ -1406,9 +1406,34 @@ fn host_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
             column![
                 label(pal, t(app.lang, "Address code (D1)", "کد آدرس (D1)")),
                 copyable_value(pal, host_code, t(app.lang, "Copy D1", "کپی D1")),
+                label(
+                    pal,
+                    t(
+                        app.lang,
+                        "D1 only carries the IPv4 address and port for updating an existing guest; it has no keys or other settings. For a new person always send their D2 code from People.",
+                        "کد D1 فقط آدرس IPv4 و پورت را برای به‌روز کردن مهمان موجود دارد؛ کلید یا تنظیمات دیگری ندارد. برای فرد جدید همیشه کد D2 او را از «افراد» بفرست.",
+                    ),
+                ),
             ]
             .spacing(5),
         );
+    } else if !app.endpoint_input.trim().is_empty()
+        && app
+            .endpoint_input
+            .trim()
+            .parse::<std::net::Ipv4Addr>()
+            .is_err()
+    {
+        address_card = address_card.push(banner(
+            pal,
+            BannerKind::Info,
+            t(app.lang, "D1 needs an IPv4 address", "کد D1 به آدرس IPv4 نیاز دارد"),
+            t(
+                app.lang,
+                "D1 is IPv4-only. With a hostname/DDNS, send the D2 code from People — D2 supports hostnames and carries every setting.",
+                "کد D1 فقط IPv4 را پشتیبانی می‌کند. با نام میزبان/DDNS کد D2 را از «افراد» بفرست — D2 نام میزبان را پشتیبانی می‌کند و همهٔ تنظیمات را دارد.",
+            ),
+        ));
     } else {
         address_card = address_card.push(banner(
             pal,
@@ -1842,15 +1867,15 @@ fn join_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
             pal,
             t(
                 app.lang,
-                "Paste a D2 code or the contents of dirin.conf.",
-                "کد D2 یا متن کامل فایل dirin.conf را اینجا بچسبان.",
+                "Paste a D2 code (everything is imported automatically) or the contents of dirin.conf.",
+                "کد D2 (همهٔ تنظیمات خودکار وارد می‌شوند) یا متن کامل فایل dirin.conf را اینجا بچسبان.",
             ),
         ),
         text_editor(&app.join_content)
             .placeholder(t(
                 app.lang,
-                "D2… or the full dirin.conf contents",
-                "D2… یا محتوای کامل فایل dirin.conf",
+                "D2… (complete profile) or dirin.conf",
+                "D2… (پروفایل کامل) یا dirin.conf",
             ))
             .on_action(Message::JoinAction)
             .height(Length::Fixed(150.0))
@@ -1936,25 +1961,44 @@ fn join_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     .align_y(Alignment::Center),]
     .spacing(9);
     if g.ready() {
+        status = status.push(kv(
+            pal,
+            t(app.lang, "Host", "میزبان"),
+            format!("{}:{}", g.endpoint, g.port),
+        ));
+        if !g.host_name.is_empty() {
+            status = status.push(kv(
+                pal,
+                t(app.lang, "Host name", "نام میزبان"),
+                g.host_name.clone(),
+            ));
+        }
+        status = status.push(kv(
+            pal,
+            t(app.lang, "Tunnel address", "نشانی تونل"),
+            if g.allowed.is_empty() {
+                g.subnet.clone()
+            } else {
+                g.allowed.clone()
+            },
+        ));
+        if !g.dns.is_empty() {
+            status = status.push(kv(pal, t(app.lang, "DNS", "DNS"), g.dns.clone()));
+        }
         status = status
-            .push(kv(
-                pal,
-                t(app.lang, "Host", "میزبان"),
-                format!("{}:{}", g.endpoint, g.port),
-            ))
-            .push(kv(
-                pal,
-                t(app.lang, "Tunnel address", "نشانی تونل"),
-                if g.allowed.is_empty() {
-                    g.subnet.clone()
-                } else {
-                    g.allowed.clone()
-                },
-            ))
             .push(kv(
                 pal,
                 t(app.lang, "Host public key", "کلید عمومی میزبان"),
                 format!("{}…", g.host_public.chars().take(12).collect::<String>()),
+            ))
+            .push(kv(
+                pal,
+                t(app.lang, "Messenger", "پیام‌رسان"),
+                if g.messenger_enabled {
+                    format!("{} · {}", t(app.lang, "On", "روشن"), g.messenger_port)
+                } else {
+                    t(app.lang, "Off", "خاموش").to_string()
+                },
             ))
             .push(kv(
                 pal,
@@ -2015,8 +2059,8 @@ fn join_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
             pal,
             t(
                 app.lang,
-                "If the host's IP changed, enter the new D1/D2 code or IP:port. Keys stay the same.",
-                "اگر IP میزبان عوض شده، کد D1/D2 جدید یا IP:port را وارد کن؛ کلیدها دست‌نخورده می‌مانند.",
+                "If the host's IP changed, enter the new D1 code or IP:port to change only the address, or paste a new D2 code to update the whole profile. D1/IP keep the keys; a D2 for the same person has the same keys and also refreshes DNS, messenger and other settings.",
+                "اگر IP میزبان عوض شده، کد D1 جدید یا IP:port را وارد کن تا فقط آدرس عوض شود، یا کد D2 جدید را بچسبان تا کل پروفایل به‌روز شود. در حالت D1/IP کلیدها می‌مانند؛ کد D2 همان فرد همان کلیدها را دارد و DNS، پیام‌رسان و بقیهٔ تنظیمات را هم به‌روز می‌کند.",
             ),
         ),
         row![
@@ -2244,8 +2288,15 @@ fn people_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
                 .color(pal.text),
             text(t(
                 app.lang,
-                "A D2 code contains everything one person needs: host address, port, host key, their private key, tunnel address and LAN/Route All settings. They paste it in Connect and press Connect. Share it only with the owner of that device.",
-                "کد D2 همهٔ اطلاعات لازم یک نفر را دارد: آدرس میزبان، پورت، کلید میزبان، کلید خصوصی خودش، آدرس تونل و تنظیمات LAN/Route All. فرد آن را در «اتصال» می‌چسباند و «اتصال» را می‌زند. آن را فقط با صاحب همان دستگاه به اشتراک بگذار.",
+                "A D2 code contains everything one person needs: host address (IPv4 or hostname), tunnel port, host key, their private key, tunnel address, MTU, LAN/Route All, DNS, keepalive, host name and the messenger port/state. They paste it in Connect and press Connect — no other manual setup. Share it only with the owner of that device.",
+                "کد D2 همهٔ اطلاعات لازم یک نفر را دارد: آدرس میزبان (IPv4 یا نام میزبان)، پورت تونل، کلید میزبان، کلید خصوصی خودش، آدرس تونل، MTU، تنظیمات LAN/Route All، DNS، keepalive، نام میزبان و پورت/وضعیت پیام‌رسان. فرد آن را در «اتصال» می‌چسباند و «اتصال» را می‌زند — هیچ تنظیم دستی دیگری لازم نیست. آن را فقط با صاحب همان دستگاه به اشتراک بگذار.",
+            ))
+            .size(12)
+            .color(pal.muted),
+            text(t(
+                app.lang,
+                "D1 is only a short address-only code (IPv4 + port) for updating an existing guest when the host IP changes; it carries no keys or settings and cannot replace D2. D2 can replace D1 for updates too, but it is longer and contains the private key.",
+                "کد D1 فقط یک کد کوتاه آدرس (IPv4 + پورت) برای به‌روز کردن مهمان موجود هنگام عوض شدن IP میزبان است؛ کلید یا تنظیمی ندارد و نمی‌تواند جایگزین D2 شود. D2 برای به‌روزرسانی هم می‌تواند جای D1 را بگیرد، اما طولانی‌تر است و کلید خصوصی دارد.",
             ))
             .size(12)
             .color(pal.muted),
@@ -3775,6 +3826,14 @@ fn code_modal<'a>(app: &'a App, pal: &Palette, modal: &'a CodeModal) -> Element<
                     "این کد D2 برای {} است و کلید خصوصی آن دستگاه را دارد — فقط برای خودش بفرست.",
                     modal.peer_name
                 ),
+            ),
+        ),
+        label(
+            pal,
+            t(
+                app.lang,
+                "The code includes the host address and port, both keys, tunnel address, MTU, LAN/Route All, DNS, keepalive, host name and messenger settings — the guest needs no other manual setup.",
+                "این کد آدرس و پورت میزبان، هر دو کلید، آدرس تونل، MTU، تنظیمات LAN/Route All، DNS، keepalive، نام میزبان و تنظیمات پیام‌رسان را دارد — مهمان به تنظیم دستی دیگری نیاز ندارد.",
             ),
         ),
         field(
