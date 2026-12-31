@@ -2655,16 +2655,25 @@ fn window_icon() -> Option<iced::window::Icon> {
     iced::window::icon::from_rgba(decoded.into_raw(), width, height).ok()
 }
 
+fn window_settings() -> iced::window::Settings {
+    let mut settings = iced::window::Settings {
+        size: iced::Size::new(1220.0, 800.0),
+        min_size: Some(iced::Size::new(980.0, 660.0)),
+        icon: window_icon(),
+        ..Default::default()
+    };
+    #[cfg(target_os = "linux")]
+    {
+        settings.platform_specific.application_id = "studio.persianbear.dirin".into();
+    }
+    settings
+}
+
 fn main() -> iced::Result {
     iced::application(App::new, App::handle, views::view)
         .title("Dirin")
         .theme(|app: &App| app.theme_mode.iced_theme())
-        .window(iced::window::Settings {
-            size: iced::Size::new(1220.0, 800.0),
-            min_size: Some(iced::Size::new(980.0, 660.0)),
-            icon: window_icon(),
-            ..Default::default()
-        })
+        .window(window_settings())
         .subscription(subscription)
         .run()
 }

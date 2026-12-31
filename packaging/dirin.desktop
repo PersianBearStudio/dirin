@@ -14,4 +14,4 @@ Categories=Network;RemoteAccess;
 Keywords=vpn;wireguard;tunnel;lan;messenger;mcp;
 Keywords[fa]=وی‌پی‌ان;تونل;شبکه;
 StartupNotify=true
-StartupWMClass=dirin
+StartupWMClass=studio.persianbear.dirin
