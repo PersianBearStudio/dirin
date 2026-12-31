@@ -526,6 +526,8 @@ pub enum Message {
         error: String,
         manager: String,
     },
+    FirewallApply,
+    FirewallApplyDone(Box<engine::ApplyResult>),
     RouterOpen,
     RouterOpenDone(Box<RouterOpenOutcome>),
     RouterGuide,
@@ -590,6 +592,7 @@ pub struct App {
     pub port_info: PortInfo,
     pub root_probe: Option<Probe>,
     pub root_error: String,
+    pub firewall_apply: Option<engine::ApplyResult>,
     pub loading: bool,
     pub dash_loaded: bool,
     pub refreshing: bool,
@@ -652,6 +655,7 @@ impl App {
             port_info: PortInfo::default(),
             root_probe: None,
             root_error: String::new(),
+            firewall_apply: None,
             loading: true,
             dash_loaded: false,
             refreshing: false,
@@ -752,6 +756,8 @@ impl App {
         self.settings = data.settings.clone();
         self.host_state = data.host_state.clone();
         self.snap = data.snap;
+        self.snap.root = self.root_probe.clone();
+        self.snap.root_error = self.root_error.clone();
         self.guest_profile = data.guest_profile;
         self.guest_tunnel = data.guest_tunnel;
         self.firewall_manager = data.firewall_manager;
@@ -1760,6 +1766,7 @@ impl App {
                 if self.busy.is_some() {
                     return Task::none();
                 }
+                self.firewall_apply = None;
                 self.busy = Some(t(
                     self.lang,
                     "Checking firewall (administrator prompt may appear)…",
@@ -1814,6 +1821,84 @@ impl App {
                         ToastKind::Warn,
                     );
                 }
+                Task::none()
+            }
+            Message::FirewallApply => {
+                if self.busy.is_some() {
+                    return Task::none();
+                }
+                self.busy = Some(t(
+                    self.lang,
+                    "Applying firewall rules (administrator prompt may appear)…",
+                    "در حال اعمال قوانین فایروال (ممکن است پنجرهٔ رمز مدیر بیاید)…",
+                ));
+                self.firewall_apply = None;
+                let queue = self.queue.clone();
+                std::thread::spawn(move || {
+                    let result = (|| -> engine::ApplyResult {
+                        let mut settings = Settings::load();
+                        let mut host_state = State::load();
+                        if !host_state.complete() {
+                            host_state = State::generate();
+                            host_state.save();
+                        }
+                        if host_state.enabled_peers().is_empty() {
+                            let mut result = engine::ApplyResult::default();
+                            result.ok = false;
+                            result.error = "Add at least one person first".into();
+                            return result;
+                        }
+                        let _ = engine::snapshot(&mut settings, &mut host_state, false);
+                        let was_enabled = settings.host_enabled;
+                        settings.host_enabled = true;
+                        settings.save();
+                        let result = engine::apply(&mut settings, &mut host_state, false);
+                        if !result.ok && result.probe.is_none() {
+                            settings.host_enabled = was_enabled;
+                            settings.save();
+                        }
+                        result
+                    })();
+                    if let Ok(mut guard) = queue.lock() {
+                        guard.push(Message::FirewallApplyDone(Box::new(result)));
+                    }
+                });
+                Task::none()
+            }
+            Message::FirewallApplyDone(result) => {
+                self.busy = None;
+                let result = *result;
+                if let Some(probe) = result.probe.clone() {
+                    self.root_probe = Some(probe.clone());
+                    self.root_error.clear();
+                    self.snap.root = Some(probe.clone());
+                    self.snap.root_error.clear();
+                    if !probe.firewall.is_empty() {
+                        self.firewall_manager = probe.firewall.clone();
+                    }
+                }
+                if result.ok {
+                    self.toast(
+                        t(
+                            self.lang,
+                            "Firewall rules applied",
+                            "قوانین فایروال اعمال شد",
+                        ),
+                        ToastKind::Good,
+                    );
+                } else {
+                    let reason = tr_core(self.lang, &result.error);
+                    self.toast(
+                        t(
+                            self.lang,
+                            &format!("Could not apply firewall rules: {reason}"),
+                            &format!("اعمال قوانین فایروال ممکن نشد: {reason}"),
+                        ),
+                        ToastKind::Bad,
+                    );
+                }
+                self.firewall_apply = Some(result);
+                self.spawn_dash_refresh();
                 Task::none()
             }
             Message::RouterOpen => {
@@ -2526,22 +2611,25 @@ fn open_with_system(target: &str) -> Result<(), String> {
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
         return Err("Only web links can be opened".into());
     }
-    let status = if cfg!(windows) {
-        Command::new("cmd")
-            .args(["/C", "start", "", trimmed])
-            .status()
-            .map_err(|e| e.to_string())?
+    let mut command = if cfg!(windows) {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", "", trimmed]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd
     } else if cfg!(target_os = "macos") {
-        Command::new("open")
-            .arg(trimmed)
-            .status()
-            .map_err(|e| e.to_string())?
+        let mut cmd = Command::new("open");
+        cmd.arg(trimmed);
+        cmd
     } else {
-        Command::new("xdg-open")
-            .arg(trimmed)
-            .status()
-            .map_err(|e| e.to_string())?
+        let mut cmd = Command::new("xdg-open");
+        cmd.arg(trimmed);
+        cmd
     };
+    let status = command.status().map_err(|e| e.to_string())?;
     if status.success() {
         Ok(())
     } else {

@@ -414,6 +414,8 @@ pub struct ApplyResult {
     pub changed: bool,
     pub code: String,
     pub bundle: Option<String>,
+    #[serde(default)]
+    pub probe: Option<Probe>,
 }
 
 impl Default for ApplyResult {
@@ -425,6 +427,7 @@ impl Default for ApplyResult {
             changed: false,
             code: String::new(),
             bundle: None,
+            probe: None,
         }
     }
 }
@@ -455,6 +458,11 @@ pub fn apply(settings: &mut Settings, state: &mut State, build_bundle: bool) -> 
             if let Some(steps) = root.payload.get("steps") {
                 if let Ok(parsed) = serde_json::from_value::<Vec<Step>>(steps.clone()) {
                     result.steps = parsed;
+                }
+            }
+            if let Some(probe) = root.payload.get("probe") {
+                if let Ok(parsed) = serde_json::from_value::<Probe>(probe.clone()) {
+                    result.probe = Some(parsed);
                 }
             }
             if !result.ok {

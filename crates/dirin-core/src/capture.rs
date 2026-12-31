@@ -54,9 +54,16 @@ $bmp.Save($ms, $codec, $params)
 [Console]::Out.Write([Convert]::ToBase64String($ms.ToArray()))
 $g.Dispose(); $bmp.Dispose(); $ms.Dispose()
 "#;
-    let out = Command::new("powershell")
+    let mut command = Command::new("powershell");
+    command
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
-        .env("DIRIN_JPEG_Q", quality.clamp(10, 95).to_string())
+        .env("DIRIN_JPEG_Q", quality.clamp(10, 95).to_string());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let out = command
         .output()
         .map_err(|e| format!("cannot run powershell: {e}"))?;
     if !out.status.success() {

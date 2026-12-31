@@ -129,7 +129,8 @@ fn main() {
             let steps = hostops::fix(&plan);
             let ok = steps.iter().all(|s| s.ok);
             let changed = steps.iter().any(|s| s.changed);
-            emit(serde_json::json!({"ok": ok, "changed": changed, "steps": steps}));
+            let probe = hostops::probe(&plan);
+            emit(serde_json::json!({"ok": ok, "changed": changed, "steps": steps, "probe": probe}));
         }
         "down" => {
             let Some(path) = args.get(1) else { fail("missing plan") };

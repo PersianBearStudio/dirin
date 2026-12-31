@@ -183,10 +183,21 @@ pub fn normalise(text: &str) -> String {
     serde_json::to_string(&out).unwrap_or_default()
 }
 
+fn hide_console(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 pub fn run_cmd(cmd: &[&str], timeout_secs: u64) -> (i32, String) {
     let mut command = Command::new(cmd[0]);
     command.args(&cmd[1..]);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    hide_console(&mut command);
     let Ok(mut child) = command.spawn() else {
         return (127, "command not found".into());
     };
@@ -225,6 +236,7 @@ pub fn run_with_stdin(cmd: &[&str], stdin_text: &str, timeout_secs: u64) -> (i32
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    hide_console(&mut command);
     let Ok(mut child) = command.spawn() else {
         return (127, "command not found".into());
     };
@@ -1691,6 +1703,145 @@ pub fn stop(plan: &Plan) -> Vec<Step> {
     steps
 }
 
+/// Commands a person can run in an administrator terminal to apply the same
+/// firewall rules Dirin would add. Used as a fallback when the admin helper fails.
+pub fn manual_firewall_commands(plan: &Plan, manager: &str) -> Vec<String> {
+    let iface = if plan.interface.is_empty() {
+        DEFAULT_INTERFACE
+    } else {
+        &plan.interface
+    };
+    let port = plan.port.to_string();
+    let wants_forward = plan.share_lan || plan.route_all;
+    let mut cmds: Vec<String> = Vec::new();
+    match manager {
+        "firewalld" => {
+            cmds.push(format!(
+                "sudo firewall-cmd --permanent --zone=public --add-port={port}/udp"
+            ));
+            cmds.push("sudo firewall-cmd --permanent --new-zone=dirin || true".into());
+            cmds.push(format!(
+                "sudo firewall-cmd --permanent --zone=dirin --add-interface={iface}"
+            ));
+            if plan.messenger {
+                cmds.push(format!(
+                    "sudo firewall-cmd --permanent --zone=dirin --add-port={}/tcp",
+                    plan.messenger_port
+                ));
+            }
+            if wants_forward {
+                cmds.push("sudo firewall-cmd --permanent --zone=dirin --add-forward".into());
+                cmds.push("sudo firewall-cmd --permanent --zone=public --add-masquerade".into());
+            }
+            if plan.route_all {
+                cmds.push("sudo firewall-cmd --permanent --zone=dirin --set-target=ACCEPT".into());
+            }
+            cmds.push("sudo firewall-cmd --reload".into());
+        }
+        "ufw" => {
+            cmds.push(format!("sudo ufw allow {port}/udp"));
+            if plan.messenger {
+                cmds.push(format!(
+                    "sudo ufw allow in on {iface} to any port {} proto tcp",
+                    plan.messenger_port
+                ));
+            }
+            if wants_forward {
+                cmds.push(format!("sudo ufw route allow in on {iface}"));
+            }
+        }
+        "iptables" => {
+            cmds.push(format!(
+                "sudo iptables -A INPUT -p udp --dport {port} -j ACCEPT"
+            ));
+            if plan.messenger {
+                cmds.push(format!(
+                    "sudo iptables -A INPUT -i {iface} -p tcp --dport {} -j ACCEPT",
+                    plan.messenger_port
+                ));
+            }
+            if wants_forward {
+                cmds.push(format!("sudo iptables -A FORWARD -i {iface} -j ACCEPT"));
+                cmds.push(format!(
+                    "sudo iptables -A FORWARD -o {iface} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
+                ));
+            }
+        }
+        "nftables" => {
+            let mut script = format!(
+                "sudo nft -f - <<'EOF'\ntable inet dirin {{\n    chain input {{\n        type filter hook input priority filter; policy accept;\n        udp dport {port} accept\n"
+            );
+            if plan.messenger {
+                script.push_str(&format!(
+                    "        iifname \"{iface}\" tcp dport {} accept\n",
+                    plan.messenger_port
+                ));
+            }
+            script.push_str("    }\n");
+            if wants_forward {
+                script.push_str(&format!(
+                    "    chain forward {{\n        type filter hook forward priority filter; policy accept;\n        iifname \"{iface}\" accept\n        oifname \"{iface}\" accept\n    }}\n"
+                ));
+            }
+            script.push_str("}\nEOF");
+            cmds.push(script);
+        }
+        "windows-firewall" => {
+            cmds.push(format!(
+                "netsh advfirewall firewall add rule name=\"Dirin tunnel UDP {port}\" dir=in action=allow protocol=UDP localport={port}"
+            ));
+            if plan.messenger {
+                let mut line = format!(
+                    "netsh advfirewall firewall add rule name=\"Dirin messenger TCP {}\" dir=in action=allow protocol=TCP localport={}",
+                    plan.messenger_port, plan.messenger_port
+                );
+                if !plan.host_cidr.is_empty() {
+                    line.push_str(&format!(" remoteip={}", plan.host_cidr));
+                }
+                cmds.push(line);
+            }
+            if wants_forward {
+                cmds.push(format!(
+                    "netsh advfirewall firewall add rule name=\"Dirin tunnel forward\" dir=in action=allow protocol=any remoteip={}",
+                    plan.host_cidr
+                ));
+                cmds.push(format!(
+                    "netsh interface ipv4 set interface {iface} forwarding=enabled"
+                ));
+            }
+        }
+        _ => {
+            if cfg!(windows) {
+                cmds.push(format!(
+                    "netsh advfirewall firewall add rule name=\"Dirin tunnel UDP {port}\" dir=in action=allow protocol=UDP localport={port}"
+                ));
+            } else {
+                cmds.push(format!(
+                    "# No known firewall manager detected. Allow UDP {port} inbound in your firewall:"
+                ));
+                cmds.push(format!(
+                    "sudo firewall-cmd --permanent --zone=public --add-port={port}/udp && sudo firewall-cmd --reload  # firewalld"
+                ));
+                cmds.push(format!("sudo ufw allow {port}/udp  # ufw"));
+                cmds.push(format!(
+                    "sudo nft add rule inet filter input udp dport {port} accept  # nftables"
+                ));
+            }
+        }
+    }
+    if manager == "windows-firewall" || (manager.is_empty() && cfg!(windows)) {
+        return cmds;
+    }
+    cmds.push("echo 'net.ipv4.ip_forward = 1' | sudo tee /etc/sysctl.d/99-dirin.conf".into());
+    cmds.push("sudo sysctl -w net.ipv4.ip_forward=1".into());
+    if manager == "iptables" {
+        cmds.push("# To keep iptables rules after reboot (if installed):".into());
+        cmds.push("sudo netfilter-persistent save".into());
+    }
+    cmds.push(format!("sudo systemctl restart wg-quick@{iface}"));
+    cmds
+}
+
 /// One line per firewall rule Dirin would add, for tests and docs.
 pub fn planned_rules(plan: &Plan) -> Vec<String> {
     let port = plan.port.to_string();
@@ -1888,5 +2039,49 @@ pub fn guest_close(iface: &str, messenger_port: u16) {
             let _ = run_cmd(&["nft", "delete", "table", "inet", "dirin_guest"], 20);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_plan() -> Plan {
+        Plan {
+            interface: "dirin0".into(),
+            port: 51820,
+            host_cidr: "10.8.0.1/24".into(),
+            host_private: "private".into(),
+            peers: Vec::new(),
+            peer_name: String::new(),
+            mtu: 1380,
+            keepalive: 25,
+            share_lan: false,
+            route_all: false,
+            lan_cidr: "192.168.1.0/24".into(),
+            messenger_port: 51821,
+            messenger: true,
+        }
+    }
+
+    #[test]
+    fn manual_firewall_commands_cover_each_manager() {
+        let plan = test_plan();
+        let firewalld = manual_firewall_commands(&plan, "firewalld").join("\n");
+        assert!(firewalld.contains("--add-port=51820/udp"));
+        assert!(firewalld.contains("--add-interface=dirin0"));
+        assert!(firewalld.contains("--add-port=51821/tcp"));
+        assert!(firewalld.contains("firewall-cmd --reload"));
+        let ufw = manual_firewall_commands(&plan, "ufw").join("\n");
+        assert!(ufw.contains("ufw allow 51820/udp"));
+        assert!(ufw.contains("allow in on dirin0 to any port 51821 proto tcp"));
+        let nft = manual_firewall_commands(&plan, "nftables").join("\n");
+        assert!(nft.contains("udp dport 51820 accept"));
+        assert!(nft.contains("table inet dirin"));
+        let windows = manual_firewall_commands(&plan, "windows-firewall").join("\n");
+        assert!(windows.contains("localport=51820"));
+        assert!(windows.contains("protocol=TCP"));
+        assert!(!windows.contains("systemctl"));
+        assert!(firewalld.contains("wg-quick@dirin0"));
     }
 }

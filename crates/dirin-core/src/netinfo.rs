@@ -63,12 +63,23 @@ pub fn run(cmd: &[&str], timeout_secs: u64) -> (i32, String) {
     }
 }
 
+fn hide_console(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 fn run_command_with_timeout(
     mut command: Command,
     timeout_secs: u64,
 ) -> Result<(i32, String), String> {
     use std::process::Stdio;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    hide_console(&mut command);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     loop {
@@ -524,11 +535,21 @@ fn looks_like_vpn_iface(name: &str) -> bool {
     PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
 }
 
+/// Dirin's own tunnel and guest interface must never be reported as a VPN.
+fn is_ignored_vpn_iface(name: &str, own_iface: &str) -> bool {
+    let lower = name.to_lowercase();
+    let own = own_iface.to_lowercase();
+    lower == "lo"
+        || (!own.is_empty() && lower == own)
+        || lower == "dirin-guest"
+        || lower.starts_with("dirin")
+}
+
 /// Detect VPN/TUN interfaces that can hide the real public IP or break
-/// incoming WireGuard traffic. `own_iface` is Dirin's own tunnel and is ignored.
+/// incoming WireGuard traffic. `own_iface` is Dirin's own tunnel and is ignored,
+/// along with the guest tunnel (`dirin-guest`) and any other `dirin*` interface.
 pub fn vpn_status(own_iface: &str) -> VpnStatus {
     let (default_iface, _) = default_route();
-    let own = own_iface.to_lowercase();
     let mut found: Vec<String> = Vec::new();
     if cfg!(windows) {
         let script = "Get-NetAdapter -IncludeHidden | Where-Object { $_.Status -eq 'Up' -and ($_.Name -match 'VPN|WireGuard|TAP|TUN|OpenVPN|NordLynx|Proton|Tailscale|WARP|Mullvad|Amnezia|Outline' -or $_.InterfaceDescription -match 'VPN|WireGuard|TAP|TUN|OpenVPN|NordLynx|Proton|Tailscale|WARP|Mullvad|Amnezia|Outline') } | ForEach-Object { $_.Name }";
@@ -545,7 +566,7 @@ pub fn vpn_status(own_iface: &str) -> VpnStatus {
         if code == 0 {
             for line in out.lines() {
                 let name = line.trim();
-                if !name.is_empty() && name.to_lowercase() != own {
+                if !name.is_empty() && !is_ignored_vpn_iface(name, own_iface) {
                     found.push(name.to_string());
                 }
             }
@@ -554,7 +575,7 @@ pub fn vpn_status(own_iface: &str) -> VpnStatus {
         if let Ok(entries) = fs::read_dir("/sys/class/net") {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if name == "lo" || name.to_lowercase() == own {
+                if is_ignored_vpn_iface(&name, own_iface) {
                     continue;
                 }
                 if looks_like_vpn_iface(&name) {
@@ -565,7 +586,7 @@ pub fn vpn_status(own_iface: &str) -> VpnStatus {
         let (code, out) = run(&["wg", "show", "interfaces"], 4);
         if code == 0 {
             for name in out.split_whitespace() {
-                if name.to_lowercase() != own && !found.iter().any(|f| f == name) {
+                if !is_ignored_vpn_iface(name, own_iface) && !found.iter().any(|f| f == name) {
                     found.push(name.to_string());
                 }
             }
@@ -574,7 +595,7 @@ pub fn vpn_status(own_iface: &str) -> VpnStatus {
     found.sort();
     found.dedup();
     let default_via_vpn = !default_iface.is_empty()
-        && default_iface.to_lowercase() != own
+        && !is_ignored_vpn_iface(&default_iface, own_iface)
         && (looks_like_vpn_iface(&default_iface)
             || found.iter().any(|f| f.eq_ignore_ascii_case(&default_iface)));
     if default_via_vpn && !found.iter().any(|f| f == &default_iface) {
@@ -717,5 +738,31 @@ pub fn ip_is_loopback_or_private(ip: &str) -> bool {
         Ok(IpAddr::V4(v4)) => v4.is_private() || v4.is_loopback(),
         Ok(IpAddr::V6(v6)) => v6.is_loopback(),
         Err(_) => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dirin_interfaces_are_not_treated_as_vpn() {
+        assert!(is_ignored_vpn_iface("dirin0", ""));
+        assert!(is_ignored_vpn_iface("dirin-guest", "dirin0"));
+        assert!(is_ignored_vpn_iface("dirin-home", ""));
+        assert!(is_ignored_vpn_iface("my-custom", "my-custom"));
+        assert!(is_ignored_vpn_iface("lo", ""));
+        assert!(!is_ignored_vpn_iface("wg0", "dirin0"));
+        assert!(!is_ignored_vpn_iface("tun0", "dirin0"));
+        assert!(!is_ignored_vpn_iface("tailscale0", "dirin0"));
+    }
+
+    #[test]
+    fn vpn_prefix_detection_stays_broad() {
+        assert!(looks_like_vpn_iface("wg0"));
+        assert!(looks_like_vpn_iface("tun0"));
+        assert!(looks_like_vpn_iface("Tailscale0"));
+        assert!(!looks_like_vpn_iface("eth0"));
+        assert!(!looks_like_vpn_iface("dirin0"));
     }
 }

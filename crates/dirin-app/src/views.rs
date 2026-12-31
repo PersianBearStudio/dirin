@@ -93,6 +93,84 @@ fn banner<'a>(pal: Palette, kind: BannerKind, title: String, body: String) -> El
     .into()
 }
 
+fn help_icon<'a>(pal: Palette, tip: impl Into<String>) -> Element<'a, Message> {
+    let tip = tip.into();
+    let mark = container(text("?").size(11).font(bold()).color(pal.muted))
+        .width(Length::Fixed(18.0))
+        .height(Length::Fixed(18.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(move |_| container::Style {
+            background: Some(iced::Background::Color(pal.card_alt)),
+            text_color: Some(pal.muted),
+            border: iced::Border {
+                color: pal.border_strong,
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        });
+    let tip_box = container(
+        text(tip)
+            .size(12)
+            .color(pal.text)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+    )
+    .padding(10)
+    .max_width(300);
+    iced::widget::tooltip(mark, tip_box, iced::widget::tooltip::Position::Top)
+        .gap(6)
+        .padding(0)
+        .delay(std::time::Duration::from_millis(120))
+        .style(move |_| container::Style {
+            background: Some(iced::Background::Color(pal.card)),
+            text_color: Some(pal.text),
+            border: iced::Border {
+                color: pal.border_strong,
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn section_header<'a>(
+    pal: Palette,
+    title: impl Into<String>,
+    tip: impl Into<String>,
+    size: u32,
+) -> Element<'a, Message> {
+    row![
+        text(title.into())
+            .size(size)
+            .font(semibold())
+            .color(pal.text),
+        help_icon(pal, tip),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn section_header_row<'a>(
+    pal: Palette,
+    title: impl Into<String>,
+    tip: impl Into<String>,
+    size: u32,
+) -> Row<'a, Message> {
+    row![
+        text(title.into())
+            .size(size)
+            .font(semibold())
+            .color(pal.text),
+        help_icon(pal, tip),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+}
+
 fn chip<'a>(pal: Palette, label: String, tone: BannerKind) -> Element<'a, Message> {
     let color = match tone {
         BannerKind::Good => pal.good,
@@ -731,32 +809,43 @@ fn dashboard<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
 
     let mut col = column![card(pal, hero_row)].spacing(14);
 
-    if app.snap.vpn.active {
-        let names = if app.snap.vpn.interfaces.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", app.snap.vpn.interfaces.join(", "))
-        };
-        let body_text = t(
-            app.lang,
-            &format!(
-                "A VPN/TUN interface{names} is active. While it is on, the public IP can be the VPN's address, UPnP/port forwarding may fail, and guests cannot reach this computer. Turn the VPN off, then press Refresh IP."
-            ),
-            &format!(
-                "یک رابط VPN/تونل{names} فعال است. تا وقتی روشن باشد، IP عمومی می‌تواند IP همان VPN باشد، UPnP و فوروارد پورت کار نکند و مهمان‌ها به این کامپیوتر نرسند. VPN را خاموش کن و بعد «بررسی دوبارهٔ IP» را بزن."
-            ),
-        );
-        col = col.push(banner(
-            pal,
-            BannerKind::Warn,
+    let vpn_names = if app.snap.vpn.interfaces.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", app.snap.vpn.interfaces.join(", "))
+    };
+    let (vpn_title, vpn_body) = if app.snap.vpn.active {
+        (
             t(
                 app.lang,
-                "VPN is on — turn it off for hosting",
-                "VPN روشن است — برای میزبانی خاموشش کن",
+                "VPN may be on — turn it off for hosting",
+                "شاید VPN فعال باشد — برای میزبانی خاموشش کن",
             ),
-            body_text,
-        ));
-    }
+            t(
+                app.lang,
+                &format!(
+                    "Dirin saw a VPN/TUN-like interface{vpn_names}, but detection can be wrong, so this is only a possibility. A VPN can hide your real public IP, block incoming connections and break port forwarding. Turn any VPN off, then press Refresh IP."
+                ),
+                &format!(
+                    "دیرین یک رابط شبیه VPN/تونل{vpn_names} دید، اما تشخیص ممکن است اشتباه باشد و این فقط یک احتمال است. VPN می‌تواند IP واقعی را پنهان کند، اتصال ورودی را ببندد و فوروارد پورت را خراب کند. هر VPN را خاموش کن و بعد «بررسی دوبارهٔ IP» را بزن."
+                ),
+            ),
+        )
+    } else {
+        (
+            t(
+                app.lang,
+                "VPN warning — make sure it is off",
+                "هشدار VPN — مطمئن شو خاموش است",
+            ),
+            t(
+                app.lang,
+                "No VPN interface was detected, but detection can miss a VPN or proxy. Even if it looks off, turn off any VPN before hosting or refreshing the IP so your real public IP is used and guests can connect.",
+                "هیچ رابط VPN شناسایی نشد، اما تشخیص ممکن است VPN یا پروکسی را از دست بدهد. حتی اگر خاموش به نظر می‌رسد، قبل از میزبانی یا بررسی دوبارهٔ IP هر VPN را خاموش کن تا IP واقعی استفاده شود و مهمان‌ها بتوانند وصل شوند.",
+            ),
+        )
+    };
+    col = col.push(banner(pal, BannerKind::Warn, vpn_title, vpn_body));
 
     let public_ip = if app.snap.public.ip.is_empty() {
         "—".to_string()
@@ -784,6 +873,11 @@ fn dashboard<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
         t(app.lang, "Public IP", "IP عمومی"),
         public_ip,
         public_hint,
+        Some(t(
+            app.lang,
+            "Your real home internet IP. Turn off any VPN before refreshing it. If this address is behind CGNAT, incoming connections need more than port forwarding.",
+            "IP واقعی اینترنت خانهٔ تو. قبل از بررسی دوباره، هر VPN را خاموش کن. اگر این آدرس پشت CGNAT باشد، اتصال ورودی به فوروارد پورت تنها کافی نیست.",
+        )),
         Some((
             t(app.lang, "Refresh IP", "بررسی دوبارهٔ IP"),
             if app.busy.is_none() {
@@ -809,6 +903,11 @@ fn dashboard<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
             t(app.lang, "port", "پورت"),
             app.settings.port
         ),
+        Some(t(
+            app.lang,
+            "The WireGuard tunnel Dirin runs for hosting. It carries private network and messenger traffic.",
+            "تونل WireGuard که دیرین برای میزبانی اجرا می‌کند. ترافیک شبکهٔ خصوصی و پیام‌رسان از آن عبور می‌کند.",
+        )),
         None,
         false,
     );
@@ -826,6 +925,11 @@ fn dashboard<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
                 t(app.lang, "none online", "کسی آنلاین نیست")
             }
         ),
+        Some(t(
+            app.lang,
+            "People and devices you added to your private network, and whether they are online right now.",
+            "افراد و دستگاه‌هایی که به شبکهٔ خصوصی اضافه کردی، و اینکه الان آنلاین هستند یا نه.",
+        )),
         None,
         false,
     );
@@ -849,6 +953,11 @@ fn dashboard<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
         } else {
             t(app.lang, "Turned off in Settings", "در تنظیمات خاموش است")
         },
+        Some(t(
+            app.lang,
+            "Chat, files, calls and screen sharing over the tunnel. It starts with the tunnel when enabled.",
+            "گفتگو، فایل، تماس و اشتراک صفحه روی تونل. اگر فعال باشد با تونل روشن می‌شود.",
+        )),
         None,
         false,
     );
@@ -861,10 +970,16 @@ fn dashboard<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     let mut left = column![].spacing(14);
     let quick = if up {
         column![
-            text(t(app.lang, "Share with people", "با دیگران به اشتراک بگذار"))
-                .size(15)
-                .font(semibold())
-                .color(pal.text),
+            section_header(
+                pal,
+                t(app.lang, "Share with people", "با دیگران به اشتراک بگذار"),
+                t(
+                    app.lang,
+                    "D1 is a short address-only code for an existing guest; D2 is the full per-person code with keys and settings. Share codes only with the device owner.",
+                    "D1 یک کد کوتاه فقط شامل آدرس برای مهمان موجود است؛ D2 کد کامل هر فرد با کلیدها و تنظیمات است. کد را فقط با صاحب دستگاه به اشتراک بگذار.",
+                ),
+                15,
+            ),
             label(
                 pal,
                 t(
@@ -916,10 +1031,16 @@ fn dashboard<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
         .spacing(10)
     } else {
         let mut steps = column![
-            text(t(app.lang, "Get started in 3 steps", "در ۳ مرحله شروع کن"))
-                .size(15)
-                .font(semibold())
-                .color(pal.text),
+            section_header(
+                pal,
+                t(app.lang, "Get started in 3 steps", "در ۳ مرحله شروع کن"),
+                t(
+                    app.lang,
+                    "1) Add a person, 2) Start hosting, 3) Open the tunnel port on the router. Dirin guides each step.",
+                    "۱) یک نفر اضافه کن، ۲) میزبانی را روشن کن، ۳) پورت تونل را روی روتر باز کن. دیرین در هر مرحله راهنمایی می‌کند.",
+                ),
+                15,
+            ),
         ]
         .spacing(10);
         steps = steps.push(step_row(
@@ -979,11 +1100,16 @@ fn dashboard<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
         .collect();
     let mut checks_col = column![
         row![
-            text(t(app.lang, "Connection status", "وضعیت اتصال"))
-                .size(15)
-                .font(semibold())
-                .color(pal.text)
-                .width(Length::Fill),
+            section_header_row(
+                pal,
+                t(app.lang, "Connection status", "وضعیت اتصال"),
+                t(
+                    app.lang,
+                    "A quick summary of tunnel, public IP, port and firewall checks. Open Diagnostics to see every check.",
+                    "خلاصهٔ وضعیت تونل، IP عمومی، پورت و فایروال. برای دیدن همهٔ بررسی‌ها به «عیب‌یابی» برو.",
+                ),
+                15,
+            ),
             chip(
                 pal,
                 tr_core(app.lang, &headline),
@@ -1093,11 +1219,16 @@ fn dashboard<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
         pal,
         column![
             row![
-                text(t(app.lang, "Devices on your network", "دستگاه‌های شبکهٔ تو"))
-                    .size(15)
-                    .font(semibold())
-                    .color(pal.text)
-                    .width(Length::Fill),
+                section_header_row(
+                    pal,
+                    t(app.lang, "Devices on your network", "دستگاه‌های شبکهٔ تو"),
+                    t(
+                        app.lang,
+                        "Each person or device gets its own WireGuard key and tunnel address. You can disable or remove access at any time.",
+                        "هر فرد یا دستگاه کلید WireGuard و آدرس تونل مخصوص خودش را دارد. هر وقت بخواهی می‌توانی دسترسی‌اش را غیرفعال یا حذف کنی.",
+                    ),
+                    15,
+                ),
                 btn(
                     pal,
                     t(app.lang, "Manage people", "مدیریت افراد"),
@@ -1123,11 +1254,18 @@ fn stat_card<'a>(
     label_text: String,
     value: String,
     hint: String,
+    tip: Option<String>,
     action: Option<(String, Option<Message>)>,
     mono_value: bool,
 ) -> Element<'a, Message> {
+    let mut label_row = row![text(label_text).size(11).color(pal.muted)]
+        .spacing(5)
+        .align_y(Alignment::Center);
+    if let Some(tip) = tip {
+        label_row = label_row.push(help_icon(pal, tip));
+    }
     let mut content = column![
-        text(label_text).size(11).color(pal.muted),
+        label_row,
         text(value)
             .size(if mono_value { 16 } else { 20 })
             .font(if mono_value { mono() } else { bold() })
@@ -1210,16 +1348,20 @@ fn host_d2_card<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     };
     let peers = app.host_state.enabled_peers();
     let mut content = column![
-        text(
+        section_header(
+            pal,
             t(
                 app.lang,
                 "Guest connection codes (D2)",
-                "کدهای اتصال مهمان (D2)"
-            )
-        )
-        .size(15)
-        .font(semibold())
-        .color(pal.text),
+                "کدهای اتصال مهمان (D2)",
+            ),
+            t(
+                app.lang,
+                "Each D2 code contains one person's private key, tunnel address and settings. Send it privately; anyone with the code can connect as that person.",
+                "هر کد D2 کلید خصوصی، آدرس تونل و تنظیمات یک نفر را دارد. آن را خصوصی بفرست؛ هر کسی که کد را داشته باشد می‌تواند به‌جای همان فرد وصل شود.",
+            ),
+            15,
+        ),
         label(
             pal,
             t(
@@ -1340,11 +1482,16 @@ fn host_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
 
     let control = column![
         row![
-            text(t(app.lang, "Host tunnel", "تونل میزبان"))
-                .size(16)
-                .font(semibold())
-                .color(pal.text)
-                .width(Length::Fill),
+            section_header_row(
+                pal,
+                t(app.lang, "Host tunnel", "تونل میزبان"),
+                t(
+                    app.lang,
+                    "Hosting turns on the WireGuard tunnel, forwarding and firewall rules. Starting or applying may ask for administrator approval.",
+                    "میزبانی تونل WireGuard، فوروارد و قوانین فایروال را روشن می‌کند. شروع یا اعمال ممکن است دسترسی مدیر بخواهد.",
+                ),
+                16,
+            ),
             chip(
                 pal,
                 if up {
@@ -1435,10 +1582,16 @@ fn host_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     col = col.push(card(pal, control));
 
     let tunnel_info = column![
-        text(t(app.lang, "Tunnel details", "اطلاعات تونل"))
-            .size(15)
-            .font(semibold())
-            .color(pal.text),
+        section_header(
+            pal,
+            t(app.lang, "Tunnel details", "اطلاعات تونل"),
+            t(
+                app.lang,
+                "The interface, port, subnet, host address and public endpoint guests use to connect.",
+                "رابط، پورت، شبکه، آدرس میزبان و Endpoint عمومی که مهمان‌ها برای اتصال استفاده می‌کنند.",
+            ),
+            15,
+        ),
         kv(pal, t(app.lang, "Interface", "رابط"), app.settings.interface.clone()),
         kv(pal, t(app.lang, "UDP port", "پورت UDP"), app.settings.port.to_string()),
         kv(pal, t(app.lang, "Subnet", "شبکه"), app.settings.subnet.clone()),
@@ -1502,10 +1655,16 @@ fn host_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
         app.snap.code.clone()
     };
     let mut address_card = column![
-        text(t(app.lang, "Host address and codes", "آدرس میزبان و کدها"))
-            .size(15)
-            .font(semibold())
-            .color(pal.text),
+        section_header(
+            pal,
+            t(app.lang, "Host address and codes", "آدرس میزبان و کدها"),
+            t(
+                app.lang,
+                "The host address is your public IP or a DDNS hostname. Update it here and Dirin rebuilds D1/D2 codes and configs with the new address.",
+                "آدرس میزبان IP عمومی یا یک نام DDNS است. اینجا به‌روزش کن تا دیرین کدهای D1/D2 و کانفیگ‌ها را با آدرس جدید بسازد.",
+            ),
+            15,
+        ),
         label(
             pal,
             t(
@@ -1638,11 +1797,16 @@ fn host_router_card<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     };
     let mut content = column![
         row![
-            text(t(app.lang, "Router and port", "روتر و پورت"))
-                .size(15)
-                .font(semibold())
-                .color(pal.text)
-                .width(Length::Fill),
+            section_header_row(
+                pal,
+                t(app.lang, "Router and port", "روتر و پورت"),
+                t(
+                    app.lang,
+                    "Dirin tries UPnP/NAT-PMP to open the tunnel UDP port on your router. If the router refuses, use the manual guide for exact values and vendor steps.",
+                    "دیرین با UPnP/NAT-PMP پورت UDP تونل را روی روتر باز می‌کند. اگر روتر قبول نکند، راهنمای دستی مقادیر دقیق و مراحل برند را نشان می‌دهد.",
+                ),
+                15,
+            ),
             chip(
                 pal,
                 if app.settings.manage_router {
@@ -1783,12 +1947,17 @@ fn host_router_card<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
 fn firewall_card<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     let pal = *pal;
     let mut content = column![
+        section_header_row(
+            pal,
+            t(app.lang, "Firewall and forwarding", "فایروال و فوروارد"),
+            t(
+                app.lang,
+                "Check whether Dirin's firewall rules are really open, or apply them. Apply runs the admin repair: WireGuard config, IP forwarding, firewall rules and tunnel. If it fails, Dirin shows exact commands to run manually.",
+                "بررسی کن قوانین فایروال دیرین واقعاً باز هستند یا نه، یا آن‌ها را اعمال کن. اعمال، تعمیر مدیر را اجرا می‌کند: کانفیگ WireGuard، فوروارد IP، قوانین فایروال و تونل. اگر ناموفق بود، دیرین دستورهای دقیق دستی را نشان می‌دهد.",
+            ),
+            15,
+        ),
         row![
-            text(t(app.lang, "Firewall and forwarding", "فایروال و فوروارد"))
-                .size(15)
-                .font(semibold())
-                .color(pal.text)
-                .width(Length::Fill),
             btn_icon(
                 pal,
                 IconKind::Shield,
@@ -1804,8 +1973,23 @@ fn firewall_card<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
                     None
                 },
             ),
+            btn_icon(
+                pal,
+                IconKind::Check,
+                if app.busy.is_some() {
+                    t(app.lang, "Applying…", "در حال اعمال…")
+                } else {
+                    t(app.lang, "Apply rules (admin)", "اعمال قوانین (مدیر)")
+                },
+                ButtonKind::Primary,
+                if app.busy.is_none() {
+                    Some(Message::FirewallApply)
+                } else {
+                    None
+                },
+            ),
         ]
-        .align_y(Alignment::Center),
+        .spacing(8),
         kv(
             pal,
             t(app.lang, "Firewall manager", "مدیر فایروال"),
@@ -1817,9 +2001,51 @@ fn firewall_card<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
         ),
     ]
     .spacing(9);
+    if let Some(result) = &app.firewall_apply {
+        if result.ok {
+            content = content.push(banner(
+                pal,
+                BannerKind::Good,
+                t(app.lang, "Firewall rules applied", "قوانین فایروال اعمال شد"),
+                t(
+                    app.lang,
+                    "The admin helper finished. The results below show the current firewall, forwarding and tunnel state.",
+                    "هلپر مدیر کار را تمام کرد. نتیجه‌های پایین وضعیت فعلی فایروال، فوروارد و تونل را نشان می‌دهند.",
+                ),
+            ));
+        } else {
+            let mut body = tr_core(app.lang, &result.error);
+            let failed: Vec<String> = result
+                .steps
+                .iter()
+                .filter(|s| !s.ok)
+                .map(|s| {
+                    let msg = tr_core(app.lang, &s.message);
+                    if msg.is_empty() {
+                        s.name.clone()
+                    } else {
+                        format!("{}: {msg}", s.name)
+                    }
+                })
+                .collect();
+            if !failed.is_empty() {
+                body = format!("{body} · {}", failed.join(" · "));
+            }
+            content = content.push(banner(
+                pal,
+                BannerKind::Bad,
+                t(
+                    app.lang,
+                    "Could not apply firewall rules",
+                    "اعمال قوانین فایروال ممکن نشد",
+                ),
+                body,
+            ));
+        }
+    }
     if let Some(probe) = &app.root_probe {
         content = content.push(probe_view(app, &pal, probe));
-    } else if !app.root_error.is_empty() {
+    } else if !app.root_error.is_empty() && app.firewall_apply.is_none() {
         let error = tr_core(app.lang, &app.root_error);
         content = content.push(banner(
             pal,
@@ -1829,18 +2055,27 @@ fn firewall_card<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
                 "Firewall check did not complete",
                 "بررسی فایروال کامل نشد",
             ),
-            error.clone(),
+            error,
         ));
         content = content.push(firewall_help(app, &pal));
-    } else {
+    } else if app.firewall_apply.is_none() {
         content = content.push(label(
             pal,
             t(
                 app.lang,
-                "Press Check firewall to see whether the rules Dirin needs are really open. It may ask for administrator approval.",
-                "دکمهٔ «بررسی فایروال» را بزن تا ببینی قوانین لازم واقعاً باز هستند یا نه. ممکن است دسترسی مدیر بخواهد.",
+                "Press Check firewall to see whether the rules Dirin needs are really open, or Apply rules to configure WireGuard, forwarding and the firewall. Both may ask for administrator approval.",
+                "دکمهٔ «بررسی فایروال» را بزن تا ببینی قوانین لازم واقعاً باز هستند یا نه، یا «اعمال قوانین» را بزن تا WireGuard، فوروارد و فایروال تنظیم شوند. هر دو ممکن است دسترسی مدیر بخواهند.",
             ),
         ));
+    }
+    let show_manual = app
+        .firewall_apply
+        .as_ref()
+        .map(|result| !result.ok)
+        .unwrap_or(false)
+        || (app.firewall_apply.is_none() && !app.root_error.is_empty());
+    if show_manual {
+        content = content.push(firewall_manual_guide(app, &pal));
     }
     if !app.planned_rules.is_empty() {
         content = content.push(label(
@@ -1957,6 +2192,69 @@ fn firewall_help<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     )
 }
 
+fn firewall_manual_guide<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
+    let pal = *pal;
+    let manager = if !app.firewall_manager.is_empty() {
+        app.firewall_manager.as_str()
+    } else {
+        app.root_probe
+            .as_ref()
+            .map(|probe| probe.firewall.as_str())
+            .unwrap_or("")
+    };
+    let plan = engine::plan_for(&app.settings, &app.host_state, &app.snap.lan_cidr);
+    let commands = dirin_core::hostops::manual_firewall_commands(&plan, manager);
+    let body = if cfg!(windows) {
+        t(
+            app.lang,
+            "Open PowerShell or Command Prompt as Administrator and run these commands. If a rule already exists, skip that line. Then press Check firewall again.",
+            "PowerShell یا Command Prompt را به‌عنوان مدیر باز کن و این دستورها را اجرا کن. اگر قانونی از قبل وجود داشت، از آن خط بگذر. بعد دوباره «بررسی فایروال» را بزن.",
+        )
+    } else {
+        t(
+            app.lang,
+            "Open a terminal and run these commands one by one (sudo asks for your password). If a line says a rule already exists, skip it. Then press Check firewall again.",
+            "ترمینال را باز کن و این دستورها را خط به خط اجرا کن (sudo رمز می‌خواهد). اگر خطی گفت قانون از قبل وجود دارد، از آن بگذر. بعد دوباره «بررسی فایروال» را بزن.",
+        )
+    };
+    let manager_note = if manager.is_empty() {
+        t(
+            app.lang,
+            "No firewall manager was detected; use the commands for the firewall you have.",
+            "مدیر فایروالی شناسایی نشد؛ دستورهای فایروالی را که داری استفاده کن.",
+        )
+    } else {
+        t(
+            app.lang,
+            &format!("Detected firewall: {manager}."),
+            &format!("فایروال شناسایی‌شده: {manager}."),
+        )
+    };
+    column![
+        banner(
+            pal,
+            BannerKind::Info,
+            t(
+                app.lang,
+                "How to apply the firewall rules manually",
+                "چطور قوانین فایروال را دستی اعمال کنی",
+            ),
+            format!("{body} {manager_note}"),
+        ),
+        code_box(pal, commands.join("\n")),
+        row![btn_icon(
+            pal,
+            IconKind::Copy,
+            t(app.lang, "Copy commands", "کپی دستورها"),
+            ButtonKind::Secondary,
+            Some(Message::Copy(commands.join("\n"))),
+        )]
+        .spacing(8),
+    ]
+    .spacing(8)
+    .into()
+}
+
 fn router_check_text(lang: Lang, check: &router::RouterCheck) -> String {
     if !lang.is_fa() {
         return check.message.clone();
@@ -1996,10 +2294,16 @@ fn join_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     let has_saved = !saved.trim().is_empty();
 
     let mut connect = column![
-        text(t(app.lang, "Connect to a host", "اتصال به میزبان"))
-            .size(16)
-            .font(semibold())
-            .color(pal.text),
+        section_header(
+            pal,
+            t(app.lang, "Connect to a host", "اتصال به میزبان"),
+            t(
+                app.lang,
+                "Paste the D2 code from the host (recommended) or a dirin.conf file. Connecting asks for administrator approval and starts the messenger and LAN sharing.",
+                "کد D2 میزبان (پیشنهادی) یا فایل dirin.conf را بچسبان. اتصال دسترسی مدیر می‌خواهد و پیام‌رسان و اشتراک LAN را شروع می‌کند.",
+            ),
+            16,
+        ),
         label(
             pal,
             t(
@@ -2072,11 +2376,16 @@ fn join_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     }
 
     let mut status = column![row![
-        text(t(app.lang, "Guest status", "وضعیت مهمان"))
-            .size(16)
-            .font(semibold())
-            .color(pal.text)
-            .width(Length::Fill),
+        section_header_row(
+            pal,
+            t(app.lang, "Guest status", "وضعیت مهمان"),
+            t(
+                app.lang,
+                "Shows whether this computer is connected to the host, the tunnel interface and the latest handshake.",
+                "نشان می‌دهد این کامپیوتر به میزبان وصل است یا نه، رابط تونل و آخرین تبادل کلید.",
+            ),
+            16,
+        ),
         chip(
             pal,
             if up {
@@ -2188,10 +2497,20 @@ fn join_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     .spacing(14);
 
     let change = column![
-        text(t(app.lang, "Change host address without changing keys", "تغییر آدرس میزبان بدون تغییر کلیدها"))
-            .size(15)
-            .font(semibold())
-            .color(pal.text),
+        section_header(
+            pal,
+            t(
+                app.lang,
+                "Change host address without changing keys",
+                "تغییر آدرس میزبان بدون تغییر کلیدها",
+            ),
+            t(
+                app.lang,
+                "Use D1 or IP:port to change only the host address and keep your keys. Paste a new D2 to refresh the whole profile, including DNS, messenger and other settings.",
+                "با D1 یا IP:port فقط آدرس میزبان را عوض کن تا کلیدها بمانند. کد D2 جدید را بچسبان تا کل پروفایل، شامل DNS، پیام‌رسان و بقیهٔ تنظیمات، به‌روز شود.",
+            ),
+            15,
+        ),
         label(
             pal,
             t(
@@ -2239,10 +2558,16 @@ fn people_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
         card(
             pal,
             column![
-            text(t(app.lang, "Add a person or device", "افزودن فرد یا دستگاه"))
-                .size(16)
-                .font(semibold())
-                .color(pal.text),
+            section_header(
+                pal,
+                t(app.lang, "Add a person or device", "افزودن فرد یا دستگاه"),
+                t(
+                    app.lang,
+                    "Each person gets a separate key and tunnel address. Add a name, then send that person their private D2 code from Hosting or People.",
+                    "هر فرد کلید و آدرس تونل جداگانه می‌گیرد. یک نام اضافه کن، بعد کد D2 خصوصی‌اش را از «میزبانی» یا «افراد» بفرست.",
+                ),
+                16,
+            ),
             row![
                 field(
                     pal,
@@ -2503,26 +2828,59 @@ fn diagnostics_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
             .spacing(16),
             row![
                 kv(pal, "CGNAT".into(), if app.snap.cgnat { t(app.lang, "Yes — direct connections are harder", "بله — اتصال مستقیم سخت‌تر است") } else { t(app.lang, "No", "خیر") }),
-                kv(pal, "VPN".into(), if app.snap.vpn.active {
-                    format!("{} ({})", t(app.lang, "On", "روشن"), app.snap.vpn.interfaces.join(", "))
-                } else {
-                    t(app.lang, "Off", "خاموش")
-                }),
+                kv(
+                    pal,
+                    "VPN".into(),
+                    if app.snap.vpn.active {
+                        format!(
+                            "{} ({})",
+                            t(app.lang, "Maybe on", "شاید روشن"),
+                            app.snap.vpn.interfaces.join(", ")
+                        )
+                    } else {
+                        t(
+                            app.lang,
+                            "Maybe off — none detected",
+                            "شاید خاموش — شناسایی نشد",
+                        )
+                    },
+                ),
             ]
             .spacing(16),
-            if app.snap.vpn.active {
-                banner(
-                    pal,
-                    BannerKind::Warn,
-                    t(app.lang, "VPN is on", "VPN روشن است"),
-                    t(
-                        app.lang,
-                        "A VPN can hide your real public IP and block incoming connections. Turn it off before hosting or refreshing the IP.",
-                        "VPN می‌تواند IP واقعی را پنهان کند و اتصال ورودی را ببندد. قبل از میزبانی یا بررسی IP آن را خاموش کن.",
-                    ),
-                )
-            } else {
-                space::vertical().height(0).into()
+            {
+                let vpn_names = if app.snap.vpn.interfaces.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", app.snap.vpn.interfaces.join(", "))
+                };
+                let (vpn_title, vpn_body) = if app.snap.vpn.active {
+                    (
+                        t(app.lang, "VPN may be on", "شاید VPN فعال باشد"),
+                        t(
+                            app.lang,
+                            &format!(
+                                "Dirin saw a VPN-like interface{vpn_names}, but detection is not definitive. If a VPN is on, it can hide your real public IP and block incoming connections. Turn it off before hosting or refreshing the IP."
+                            ),
+                            &format!(
+                                "دیرین یک رابط شبیه VPN{vpn_names} دید، اما تشخیص قطعی نیست. اگر VPN روشن باشد، می‌تواند IP واقعی را پنهان کند و اتصال ورودی را ببندد. قبل از میزبانی یا بررسی IP آن را خاموش کن."
+                            ),
+                        ),
+                    )
+                } else {
+                    (
+                        t(
+                            app.lang,
+                            "VPN warning — turn it off before hosting",
+                            "هشدار VPN — قبل از میزبانی خاموشش کن",
+                        ),
+                        t(
+                            app.lang,
+                            "No VPN interface was detected, but detection is not definitive and can miss a VPN or proxy. Even if it looks off, turn off any VPN before hosting or refreshing the IP.",
+                            "هیچ رابط VPN شناسایی نشد، اما تشخیص قطعی نیست و ممکن است VPN یا پروکسی را از دست بدهد. حتی اگر خاموش به نظر می‌رسد، قبل از میزبانی یا بررسی IP هر VPN را خاموش کن.",
+                        ),
+                    )
+                };
+                banner(pal, BannerKind::Warn, vpn_title, vpn_body)
             },
         ]
         .spacing(11),
@@ -2531,10 +2889,16 @@ fn diagnostics_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     let checks_card = card(
         pal,
         column![
-            text(t(app.lang, "Checks", "بررسی‌ها"))
-                .size(15)
-                .font(semibold())
-                .color(pal.text),
+            section_header(
+                pal,
+                t(app.lang, "Checks", "بررسی‌ها"),
+                t(
+                    app.lang,
+                    "Every check explains what is wrong and how to fix it. Firewall checks need administrator approval; VPN detection is only a hint, not proof.",
+                    "هر بررسی توضیح می‌دهد چه مشکلی هست و چطور حل شود. بررسی فایروال دسترسی مدیر می‌خواهد؛ تشخیص VPN فقط یک نشانه است، نه قطعی.",
+                ),
+                15,
+            ),
             column(
                 checks
                     .iter()
@@ -2567,11 +2931,16 @@ fn diagnostics_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     let port_info: &PortInfo = &app.port_info;
     let mut router_content = column![
         row![
-            text(t(app.lang, "Router and port", "روتر و پورت"))
-                .size(15)
-                .font(semibold())
-                .color(pal.text)
-                .width(Length::Fill),
+            section_header_row(
+                pal,
+                t(app.lang, "Router and port", "روتر و پورت"),
+                t(
+                    app.lang,
+                    "Dirin tries UPnP/NAT-PMP to open the tunnel UDP port on your router. If the router refuses, use the manual guide for exact values and vendor steps.",
+                    "دیرین با UPnP/NAT-PMP پورت UDP تونل را روی روتر باز می‌کند. اگر روتر قبول نکند، راهنمای دستی مقادیر دقیق و مراحل برند را نشان می‌دهد.",
+                ),
+                15,
+            ),
             row![
                 btn_icon(
                     pal,
@@ -2766,10 +3135,16 @@ fn settings_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     ));
 
     let tunnel = column![
-        text(t(app.lang, "Tunnel", "تونل"))
-            .size(16)
-            .font(semibold())
-            .color(pal.text),
+        section_header(
+            pal,
+            t(app.lang, "Tunnel", "تونل"),
+            t(
+                app.lang,
+                "Changing tunnel settings restarts the tunnel and messenger after saving. Dirin only touches its own interface and never wg0.",
+                "تغییر تنظیمات تونل بعد از ذخیره، تونل و پیام‌رسان را دوباره راه می‌اندازد. دیرین فقط رابط خودش را تغییر می‌دهد و هرگز سراغ wg0 نمی‌رود.",
+            ),
+            16,
+        ),
         row![
             field(
                 pal,
@@ -2882,10 +3257,16 @@ fn settings_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     form = form.push(card(pal, tunnel));
 
     let messenger = column![
-        text(t(app.lang, "Messenger", "پیام‌رسان"))
-            .size(16)
-            .font(semibold())
-            .color(pal.text),
+        section_header(
+            pal,
+            t(app.lang, "Messenger", "پیام‌رسان"),
+            t(
+                app.lang,
+                "The messenger listens only inside the tunnel. Both sides need the same messenger port (default 51821).",
+                "پیام‌رسان فقط داخل تونل گوش می‌دهد. هر دو طرف باید پورت پیام‌رسان یکسان داشته باشند (پیش‌فرض ۵۱۸۲۱).",
+            ),
+            16,
+        ),
         row![
             field(pal, t(app.lang, "Display name", "نام نمایشی"), input(pal, t(app.lang, "Defaults to device name", "پیش‌فرض: نام دستگاه").as_str(), d.peer_name.as_str(), |v| Message::SettingsField { key: SettingKey::PeerName, value: v })),
             field(pal, t(app.lang, "Messenger port", "پورت پیام‌رسان"), input(pal, "51821", d.messenger_port.as_str(), |v| Message::SettingsField { key: SettingKey::MessengerPort, value: v })),
@@ -2912,10 +3293,16 @@ fn settings_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     form = form.push(card(pal, messenger));
 
     let router = column![
-        text(t(app.lang, "Router and modem", "روتر و مودم"))
-            .size(16)
-            .font(semibold())
-            .color(pal.text),
+        section_header(
+            pal,
+            t(app.lang, "Router and modem", "روتر و مودم"),
+            t(
+                app.lang,
+                "Automatic port opening uses UPnP/NAT-PMP. The router password stays on this computer in a 0600 file; Dirin never uploads it.",
+                "بازکردن خودکار پورت از UPnP/NAT-PMP استفاده می‌کند. رمز روتر در فایلی با مجوز ۰۶۰۰ روی همین کامپیوتر می‌ماند و دیرین آن را جایی نمی‌فرستد.",
+            ),
+            16,
+        ),
         row![
             field(pal, t(app.lang, "Router address", "آدرس روتر"), input(pal, "192.168.1.1", d.router_address.as_str(), |v| Message::SettingsField { key: SettingKey::RouterAddress, value: v })),
             field(pal, t(app.lang, "Username", "نام کاربری"), input(pal, "admin", d.router_username.as_str(), |v| Message::SettingsField { key: SettingKey::RouterUsername, value: v })),
@@ -2967,10 +3354,16 @@ fn settings_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     form = form.push(card(
         pal,
         column![
-            text(t(app.lang, "Background checks", "بررسی‌های پس‌زمینه"))
-                .size(16)
-                .font(semibold())
-                .color(pal.text),
+            section_header(
+                pal,
+                t(app.lang, "Background checks", "بررسی‌های پس‌زمینه"),
+                t(
+                    app.lang,
+                    "How often Dirin refreshes tunnel, public IP and status in the background (minimum 15 seconds).",
+                    "هر چند وقت یک بار دیرین تونل، IP عمومی و وضعیت را در پس‌زمینه به‌روز کند (حداقل ۱۵ ثانیه).",
+                ),
+                16,
+            ),
             row![field(
                 pal,
                 t(
