@@ -26,7 +26,9 @@ to drift from the core.
 - **One native UI (`dirin-app`)** built with iced and tiny-skia in pure Rust:
   English by default with a one-click Persian RTL switch from the top bar or
   Settings, dark/light/system themes, and Dashboard, Hosting, Connect, People,
-  Messenger, Diagnostics, Settings and About pages. The same window runs on
+  Messenger, Diagnostics, Settings and About pages. The bundled **Vazirmatn**
+  font (SIL OFL 1.1) is used across the whole UI for both Persian and Latin
+  text, so it does not depend on system fallback fonts. The same window runs on
   Linux and Windows (Windows is beta) and talks to `dirin-core` directly.
 - **Public IP refresh and VPN warning**: the dashboard shows the public IP with
   a Refresh IP button and says clearly that it must be the real home IP, not a
@@ -487,6 +489,8 @@ Dirin is free software under the **GNU General Public License v3.0 or later**
 (`GPL-3.0-or-later`). You may use, study, share and modify it; if you distribute
 a modified version, you must make its source available under the same license.
 It is provided “as is”, without warranty of any kind. See [LICENSE](LICENSE).
+The bundled Vazirmatn font is licensed under the SIL Open Font License 1.1;
+see [crates/dirin-app/assets/fonts/OFL.txt](crates/dirin-app/assets/fonts/OFL.txt).
 
 Made with ♥ by **PersianBearStudio** ·
 [GitHub](https://github.com/PersianBearStudio/dirin) ·

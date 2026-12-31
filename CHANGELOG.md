@@ -98,6 +98,10 @@ machine yet.**
 
 - The main app and helper moved from Python/GTK and PowerShell to Rust; the
   Python 1.x implementation and PowerShell client were removed after the port.
+- **Bundled Vazirmatn UI font**: the whole native UI now uses the bundled
+  Vazirmatn font (Regular, SemiBold, Bold; SIL OFL 1.1) for Persian and Latin
+  text, replacing iced's Fira Sans/system fallback that made Persian labels
+  look thin and uneven.
 - Host and guest flows are now the same screens on Linux and Windows, keeping
   the Windows beta label only on Windows.
 - Settings use a sticky save bar so Save is always visible, and number inputs

@@ -146,6 +146,7 @@ Section "Dirin" SecMain
   File "/oname=dirin-helper.exe" "..\..\build\windows\dirin-helper.exe"
   File "/oname=dirin-mcp.exe"    "..\..\build\windows\dirin-mcp.exe"
   File "/oname=README-fa.txt"    "..\..\packaging\windows\README-fa.txt"
+  File "/oname=OFL-Vazirmatn.txt" "..\..\crates\dirin-app\assets\fonts\OFL.txt"
   File "/oname=dirin.ico"        "dirin.ico"
 
   Call InstallWireGuard
@@ -191,6 +192,7 @@ Section "Uninstall"
   Delete "$INSTDIR\Dirin-Client.ps1"
   Delete "$INSTDIR\Dirin-Client.bat"
   Delete "$INSTDIR\README-fa.txt"
+  Delete "$INSTDIR\OFL-Vazirmatn.txt"
   Delete "$INSTDIR\dirin.ico"
   Delete "$INSTDIR\install-log.txt"
   Delete "$INSTDIR\Uninstall.exe"

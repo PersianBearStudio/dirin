@@ -3,6 +3,8 @@ use iced::widget::{
 };
 use iced::{Background, Border, Color, Shadow, Theme};
 
+pub const UI_FONT_FAMILY: &str = "Vazirmatn";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
     System,

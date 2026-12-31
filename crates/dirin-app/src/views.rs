@@ -19,17 +19,21 @@ use crate::{
 
 const SIDEBAR_WIDTH: f32 = 236.0;
 
+fn regular() -> Font {
+    Font::with_name(theme::UI_FONT_FAMILY)
+}
+
 fn semibold() -> Font {
     Font {
         weight: iced::font::Weight::Semibold,
-        ..Font::DEFAULT
+        ..regular()
     }
 }
 
 fn bold() -> Font {
     Font {
         weight: iced::font::Weight::Bold,
-        ..Font::DEFAULT
+        ..regular()
     }
 }
 
@@ -349,7 +353,7 @@ fn sidebar<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
         }
         let label = text(title)
             .size(13)
-            .font(if active { semibold() } else { Font::DEFAULT })
+            .font(if active { semibold() } else { regular() })
             .color(if active { pal.accent } else { pal.text });
         let content: Row<'_, Message> = if app.lang.is_fa() {
             row![label.width(Length::Fill), icon]
@@ -3434,7 +3438,7 @@ fn contacts_pane<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
                         }
                     ))
                     .size(12)
-                    .font(if selected { semibold() } else { Font::DEFAULT })
+                    .font(if selected { semibold() } else { regular() })
                     .color(if selected { pal.accent } else { pal.text }),
                     text(format!(
                         "{} · {}",

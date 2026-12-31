@@ -94,6 +94,7 @@ chmod 644 "$PKG/usr/share/polkit-1/actions/studio.persianbear.dirin.policy"
 
 # ---- docs --------------------------------------------------------------
 install -m 644 README.md README.fa.md LICENSE SECURITY.md CHANGELOG.md "$PKG/usr/share/doc/$NAME/"
+install -m 644 crates/dirin-app/assets/fonts/OFL.txt "$PKG/usr/share/doc/$NAME/OFL-Vazirmatn.txt"
 gzip -9 -n -f "$PKG/usr/share/doc/$NAME/CHANGELOG.md" 2>/dev/null || true
 
 # ---- control -----------------------------------------------------------

@@ -2646,6 +2646,10 @@ fn window_settings() -> iced::window::Settings {
 fn main() -> iced::Result {
     iced::application(App::new, App::handle, views::view)
         .title("Dirin")
+        .font(include_bytes!("../assets/fonts/Vazirmatn-Regular.ttf").as_slice())
+        .font(include_bytes!("../assets/fonts/Vazirmatn-SemiBold.ttf").as_slice())
+        .font(include_bytes!("../assets/fonts/Vazirmatn-Bold.ttf").as_slice())
+        .default_font(iced::Font::with_name(theme::UI_FONT_FAMILY))
         .theme(|app: &App| app.theme_mode.iced_theme())
         .window(window_settings())
         .subscription(subscription)
