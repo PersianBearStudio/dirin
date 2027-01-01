@@ -5,10 +5,13 @@ mod icons;
 mod theme;
 mod views;
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -159,6 +162,85 @@ pub struct DashData {
     pub planned_rules: Vec<String>,
 }
 
+#[derive(serde::Serialize)]
+struct PeerFingerprint<'a> {
+    id: &'a str,
+    name: &'a str,
+    ip: &'a str,
+    enabled: bool,
+    online: bool,
+    has_handshake: bool,
+}
+
+#[derive(serde::Serialize)]
+struct DashFingerprint<'a> {
+    settings: &'a Settings,
+    host_state: &'a State,
+    local: &'a netinfo::LocalNet,
+    public_ip: &'a str,
+    public_votes: &'a std::collections::BTreeMap<String, String>,
+    public_error: &'a str,
+    vpn: &'a netinfo::VpnStatus,
+    lan_cidr: &'a str,
+    cgnat: bool,
+    tunnel_up: bool,
+    peers: Vec<PeerFingerprint<'a>>,
+    code: &'a str,
+    endpoint_changed: bool,
+    guest_profile: &'a GuestProfile,
+    guest_up: bool,
+    guest_online: bool,
+    guest_iface: &'a str,
+    firewall_manager: &'a str,
+    planned_rules: &'a [String],
+}
+
+fn dash_fingerprint(data: &DashData) -> u64 {
+    let view = DashFingerprint {
+        settings: &data.settings,
+        host_state: &data.host_state,
+        local: &data.snap.local,
+        public_ip: &data.snap.public.ip,
+        public_votes: &data.snap.public.votes,
+        public_error: &data.snap.public.error,
+        vpn: &data.snap.vpn,
+        lan_cidr: &data.snap.lan_cidr,
+        cgnat: data.snap.cgnat,
+        tunnel_up: data.snap.tunnel_up,
+        peers: data
+            .snap
+            .peers
+            .iter()
+            .map(|peer| PeerFingerprint {
+                id: &peer.id,
+                name: &peer.name,
+                ip: &peer.ip,
+                enabled: peer.enabled,
+                online: peer.online,
+                has_handshake: peer.seconds_ago.is_some(),
+            })
+            .collect(),
+        code: &data.snap.code,
+        endpoint_changed: data.snap.endpoint_changed,
+        guest_profile: &data.guest_profile,
+        guest_up: data.guest_tunnel.up,
+        guest_online: data.guest_tunnel.online,
+        guest_iface: &data.guest_tunnel.iface,
+        firewall_manager: &data.firewall_manager,
+        planned_rules: &data.planned_rules,
+    };
+    let mut hasher = DefaultHasher::new();
+    if let Ok(bytes) = serde_json::to_vec(&view) {
+        bytes.hash(&mut hasher);
+    }
+    let hash = hasher.finish();
+    if hash == 0 {
+        1
+    } else {
+        hash
+    }
+}
+
 fn load_dash_data() -> Result<DashData, String> {
     let mut settings = Settings::load();
     let mut host_state = State::load();
@@ -271,6 +353,7 @@ pub enum ToastKind {
 
 #[derive(Debug, Clone)]
 pub struct Toast {
+    pub id: u64,
     pub text: String,
     pub kind: ToastKind,
     pub until: Instant,
@@ -473,8 +556,16 @@ pub enum GuestAction {
 }
 
 #[derive(Debug, Clone)]
+pub struct MessengerSync {
+    pub role: String,
+    pub self_public: String,
+    pub contacts: Vec<Contact>,
+    pub history: Vec<ChatMessage>,
+}
+
+#[derive(Debug, Clone)]
 pub enum Message {
-    Tick,
+    ToastExpired(u64),
     Navigate(Page),
     ToggleLang,
     ToggleTheme,
@@ -553,6 +644,8 @@ pub enum Message {
     MessengerStarted(Result<(), String>),
     MessengerStopped,
     MessengerEvent(MessengerEvent),
+    MessengerSynced(Box<MessengerSync>),
+    MessengerAutoStart,
     ChatInputChanged(String),
     ChatSend,
     SelectTarget(String),
@@ -570,11 +663,26 @@ pub enum Message {
 }
 
 static GLOBAL_QUEUE: OnceLock<Arc<Mutex<Vec<Message>>>> = OnceLock::new();
+static GLOBAL_NOTIFY: OnceLock<Arc<tokio::sync::Notify>> = OnceLock::new();
+static DASH_STAMP: AtomicU64 = AtomicU64::new(0);
 
 fn global_queue() -> Arc<Mutex<Vec<Message>>> {
     GLOBAL_QUEUE
         .get_or_init(|| Arc::new(Mutex::new(Vec::new())))
         .clone()
+}
+
+fn global_notify() -> Arc<tokio::sync::Notify> {
+    GLOBAL_NOTIFY
+        .get_or_init(|| Arc::new(tokio::sync::Notify::new()))
+        .clone()
+}
+
+fn push_message(queue: &Arc<Mutex<Vec<Message>>>, message: Message) {
+    if let Ok(mut guard) = queue.lock() {
+        guard.push(message);
+    }
+    global_notify().notify_one();
 }
 
 pub struct App {
@@ -595,7 +703,6 @@ pub struct App {
     pub firewall_apply: Option<engine::ApplyResult>,
     pub loading: bool,
     pub dash_loaded: bool,
-    pub refreshing: bool,
     pub busy: Option<String>,
     pub toast: Option<Toast>,
     pub modal: Option<Modal>,
@@ -625,10 +732,9 @@ pub struct App {
     pub outgoing_call_id: Option<String>,
     pub outgoing_screen_id: Option<String>,
     pub queue: Arc<Mutex<Vec<Message>>>,
-    last_tick: Instant,
-    last_dash_refresh: Instant,
-    last_messenger_poll: Instant,
+    last_dash_refresh: Arc<Mutex<Instant>>,
     last_messenger_attempt: Option<Instant>,
+    next_toast_id: u64,
     pub unread: usize,
 }
 
@@ -658,7 +764,6 @@ impl App {
             firewall_apply: None,
             loading: true,
             dash_loaded: false,
-            refreshing: false,
             busy: None,
             toast: None,
             modal: None,
@@ -688,10 +793,9 @@ impl App {
             outgoing_call_id: None,
             outgoing_screen_id: None,
             queue,
-            last_tick: Instant::now(),
-            last_dash_refresh: Instant::now(),
-            last_messenger_poll: Instant::now(),
+            last_dash_refresh: Arc::new(Mutex::new(Instant::now())),
             last_messenger_attempt: None,
+            next_toast_id: 1,
             unread: 0,
         };
         app.spawn_dash_refresh();
@@ -705,9 +809,7 @@ impl App {
         let queue = self.queue.clone();
         std::thread::spawn(move || {
             let message = f();
-            if let Ok(mut guard) = queue.lock() {
-                guard.push(message);
-            }
+            push_message(&queue, message);
         });
     }
 
@@ -719,11 +821,23 @@ impl App {
     }
 
     pub fn toast(&mut self, text: impl Into<String>, kind: ToastKind) {
+        let id = self.next_toast_id;
+        self.next_toast_id = self.next_toast_id.wrapping_add(1);
+        let until = Instant::now()
+            + Duration::from_millis(if kind == ToastKind::Bad { 6000 } else { 3800 });
         self.toast = Some(Toast {
+            id,
             text: text.into(),
             kind,
-            until: Instant::now()
-                + Duration::from_millis(if kind == ToastKind::Bad { 6000 } else { 3800 }),
+            until,
+        });
+        let queue = self.queue.clone();
+        std::thread::spawn(move || {
+            let now = Instant::now();
+            if until > now {
+                std::thread::sleep(until - now);
+            }
+            push_message(&queue, Message::ToastExpired(id));
         });
     }
 
@@ -753,6 +867,7 @@ impl App {
     }
 
     fn apply_dash(&mut self, data: DashData) {
+        DASH_STAMP.store(dash_fingerprint(&data), Ordering::Relaxed);
         self.settings = data.settings.clone();
         self.host_state = data.host_state.clone();
         self.snap = data.snap;
@@ -764,7 +879,6 @@ impl App {
         self.planned_rules = data.planned_rules;
         self.loading = false;
         self.dash_loaded = true;
-        self.refreshing = false;
         if !self.endpoint_dirty {
             let endpoint = if !self.host_state.endpoint.is_empty() {
                 self.host_state.endpoint.clone()
@@ -817,31 +931,33 @@ impl App {
                 let event_queue = queue.clone();
                 std::thread::spawn(move || {
                     while let Ok(event) = rx.recv() {
-                        if let Ok(mut guard) = event_queue.lock() {
-                            guard.push(Message::MessengerEvent(event));
-                        }
+                        push_message(&event_queue, Message::MessengerEvent(event));
                     }
                 });
                 Ok(())
             })();
-            if let Ok(mut guard) = queue.lock() {
-                guard.push(Message::MessengerStarted(result));
-            }
+            push_message(&queue, Message::MessengerStarted(result));
         });
+    }
+
+    fn apply_messenger_data(&mut self, sync: MessengerSync) {
+        self.messenger_running = true;
+        self.messenger_starting = false;
+        self.messenger_role = sync.role;
+        self.self_public = sync.self_public;
+        self.contacts = sync.contacts;
+        let mut history = sync.history;
+        if history.len() > 400 {
+            let start = history.len() - 400;
+            history = history.split_off(start);
+        }
+        self.history = history;
     }
 
     fn refresh_messenger_data(&mut self) {
         if let Some(m) = self.messenger() {
-            self.messenger_running = true;
-            self.messenger_starting = false;
-            self.messenger_role = m.role().to_string();
-            self.self_public = m.self_public().to_string();
-            self.contacts = m.contacts();
-            self.history = m.history();
-            if self.history.len() > 400 {
-                let start = self.history.len() - 400;
-                self.history = self.history.split_off(start);
-            }
+            let (_, sync) = messenger_snapshot(&m);
+            self.apply_messenger_data(sync);
         } else if self.messenger_running {
             self.messenger_running = false;
         }
@@ -1266,43 +1382,10 @@ impl App {
 
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Tick => {
-                let now = Instant::now();
-                if let Some(toast) = &self.toast {
-                    if now >= toast.until {
-                        self.toast = None;
-                    }
+            Message::ToastExpired(id) => {
+                if self.toast.as_ref().is_some_and(|toast| toast.id == id) {
+                    self.toast = None;
                 }
-                if self.dash_loaded
-                    && !self.refreshing
-                    && self.busy.is_none()
-                    && now.duration_since(self.last_dash_refresh) > Duration::from_secs(5)
-                {
-                    self.last_dash_refresh = now;
-                    self.refreshing = true;
-                    self.spawn_dash_refresh();
-                }
-                if self.messenger_running
-                    && now.duration_since(self.last_messenger_poll) > Duration::from_millis(900)
-                {
-                    self.last_messenger_poll = now;
-                    self.refresh_messenger_data();
-                }
-                let tunnel_active = self.snap.tunnel_up || self.guest_tunnel.up;
-                if tunnel_active
-                    && self.dash_loaded
-                    && self.settings.messenger_enabled
-                    && !self.messenger_running
-                    && !self.messenger_starting
-                    && self
-                        .last_messenger_attempt
-                        .map(|at| at.elapsed() > Duration::from_secs(8))
-                        .unwrap_or(true)
-                {
-                    self.spawn_messenger_start();
-                }
-                let _ = self.last_tick;
-                self.last_tick = now;
                 Task::none()
             }
             Message::Navigate(page) => {
@@ -1364,14 +1447,11 @@ impl App {
                         }
                         Err(error) => Message::DashLoaded(Err(error)),
                     };
-                    if let Ok(mut guard) = queue.lock() {
-                        guard.push(message);
-                    }
+                    push_message(&queue, message);
                 });
                 Task::none()
             }
             Message::DashLoaded(result) => {
-                self.refreshing = false;
                 match result {
                     Ok(data) => {
                         self.apply_dash(*data);
@@ -1471,12 +1551,13 @@ impl App {
                         let result = engine::apply(&mut settings, &mut host_state, true);
                         Ok((result.ok, result.error))
                     })();
-                    if let Ok(mut guard) = queue.lock() {
-                        guard.push(Message::HostDone {
+                    push_message(
+                        &queue,
+                        Message::HostDone {
                             action: HostAction::Start,
                             result,
-                        });
-                    }
+                        },
+                    );
                 });
                 Task::none()
             }
@@ -1651,9 +1732,7 @@ impl App {
                                 .map_err(|e| format!("Could not read the file: {e}"))
                         })
                         .transpose();
-                    if let Ok(mut guard) = queue.lock() {
-                        guard.push(Message::JoinFileLoaded(result));
-                    }
+                    push_message(&queue, Message::JoinFileLoaded(result));
                 });
                 Task::none()
             }
@@ -1783,9 +1862,7 @@ impl App {
                         error: snap.root_error,
                         manager,
                     };
-                    if let Ok(mut guard) = queue.lock() {
-                        guard.push(message);
-                    }
+                    push_message(&queue, message);
                 });
                 Task::none()
             }
@@ -1859,9 +1936,7 @@ impl App {
                         }
                         result
                     })();
-                    if let Ok(mut guard) = queue.lock() {
-                        guard.push(Message::FirewallApplyDone(Box::new(result)));
-                    }
+                    push_message(&queue, Message::FirewallApplyDone(Box::new(result)));
                 });
                 Task::none()
             }
@@ -1925,12 +2000,10 @@ impl App {
                         login: result.login.clone(),
                     };
                     let guide = build_guide(&addr, port, &local, &guess, &public_ip);
-                    if let Ok(mut guard) = queue.lock() {
-                        guard.push(Message::RouterOpenDone(Box::new(RouterOpenOutcome {
-                            result,
-                            guide,
-                        })));
-                    }
+                    push_message(
+                        &queue,
+                        Message::RouterOpenDone(Box::new(RouterOpenOutcome { result, guide })),
+                    );
                 });
                 Task::none()
             }
@@ -2013,9 +2086,7 @@ impl App {
                         router::probe_router(&addr, 3)
                     };
                     let guide = build_guide(&addr, settings.port, &local, &guess, &public_ip);
-                    if let Ok(mut guard) = queue.lock() {
-                        guard.push(Message::RouterGuideDone(Box::new(guide)));
-                    }
+                    push_message(&queue, Message::RouterGuideDone(Box::new(guide)));
                 });
                 Task::none()
             }
@@ -2037,9 +2108,7 @@ impl App {
                 std::thread::spawn(move || {
                     let settings = Settings::load();
                     let check = router::check_router_config(settings.port, &public_ip);
-                    if let Ok(mut guard) = queue.lock() {
-                        guard.push(Message::RouterCheckDone(Box::new(check)));
-                    }
+                    push_message(&queue, Message::RouterCheckDone(Box::new(check)));
                 });
                 Task::none()
             }
@@ -2073,12 +2142,13 @@ impl App {
                                 let result = engine::stop_hosting(&mut settings, &host_state);
                                 Ok((result.ok, result.error))
                             })();
-                            if let Ok(mut guard) = queue.lock() {
-                                guard.push(Message::HostDone {
+                            push_message(
+                                &queue,
+                                Message::HostDone {
                                     action: HostAction::Stop,
                                     result,
-                                });
-                            }
+                                },
+                            );
                         });
                     }
                     ConfirmKind::PeerRemove => {
@@ -2105,12 +2175,13 @@ impl App {
                         let queue = self.queue.clone();
                         std::thread::spawn(move || {
                             let result = guest::stop_tunnel().map(|_| String::new());
-                            if let Ok(mut guard) = queue.lock() {
-                                guard.push(Message::GuestDone {
+                            push_message(
+                                &queue,
+                                Message::GuestDone {
                                     action: GuestAction::Leave,
                                     result,
-                                });
-                            }
+                                },
+                            );
                         });
                     }
                 }
@@ -2218,6 +2289,22 @@ impl App {
             }
             Message::MessengerEvent(event) => {
                 self.handle_messenger_event(event);
+                Task::none()
+            }
+            Message::MessengerSynced(sync) => {
+                self.apply_messenger_data(*sync);
+                Task::none()
+            }
+            Message::MessengerAutoStart => {
+                let tunnel_active = self.snap.tunnel_up || self.guest_tunnel.up;
+                if tunnel_active
+                    && self.dash_loaded
+                    && self.settings.messenger_enabled
+                    && !self.messenger_running
+                    && !self.messenger_starting
+                {
+                    self.spawn_messenger_start();
+                }
                 Task::none()
             }
             Message::ChatInputChanged(value) => {
@@ -2450,9 +2537,7 @@ impl App {
                         }
                         m.send_file(target, name, data)
                     })();
-                    if let Ok(mut guard) = queue.lock() {
-                        guard.push(Message::FileSendDone(result));
-                    }
+                    push_message(&queue, Message::FileSendDone(result));
                 });
                 Task::none()
             }
@@ -2530,9 +2615,7 @@ impl App {
                 GuestAction::Leave => guest::stop_tunnel().map(|_| String::new()),
                 GuestAction::Change => guest_change_worker(code),
             };
-            if let Ok(mut guard) = queue.lock() {
-                guard.push(Message::GuestDone { action, result });
-            }
+            push_message(&queue, Message::GuestDone { action, result });
         });
     }
 }
@@ -2680,34 +2763,208 @@ fn pick_file(title: &str, filter_name: &str, extensions: &[&str]) -> Option<Path
 
 fn queue_stream() -> impl futures::Stream<Item = Message> {
     futures::stream::unfold(
-        (global_queue(), VecDeque::<Message>::new()),
-        |(queue, mut pending)| async move {
+        (global_queue(), global_notify(), VecDeque::<Message>::new()),
+        |(queue, notify, mut pending)| async move {
             loop {
                 if let Some(message) = pending.pop_front() {
-                    return Some((message, (queue, pending)));
+                    return Some((message, (queue, notify, pending)));
                 }
-                tokio::time::sleep(Duration::from_millis(80)).await;
                 if let Ok(mut guard) = queue.lock() {
                     pending.extend(guard.drain(..));
                 }
+                if !pending.is_empty() {
+                    continue;
+                }
+                notify.notified().await;
             }
         },
     )
 }
 
+#[derive(Clone)]
+struct DashWatch {
+    last: Arc<Mutex<Instant>>,
+}
+
+impl Hash for DashWatch {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (Arc::as_ptr(&self.last) as usize).hash(state);
+    }
+}
+
+#[derive(Clone)]
+struct MessengerWatch {
+    slot: Arc<Mutex<Option<Arc<Messenger>>>>,
+}
+
+impl Hash for MessengerWatch {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (Arc::as_ptr(&self.slot) as usize).hash(state);
+    }
+}
+
+async fn load_dash_blocking() -> Result<DashData, String> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(load_dash_data());
+    });
+    rx.await
+        .unwrap_or_else(|_| Err("Could not load status".into()))
+}
+
+fn dash_stream(last: Arc<Mutex<Instant>>) -> impl futures::Stream<Item = Message> {
+    futures::stream::unfold((), move |_| {
+        let last = last.clone();
+        async move {
+            loop {
+                let wait = {
+                    let at = last
+                        .lock()
+                        .map(|guard| *guard)
+                        .unwrap_or_else(|_| Instant::now());
+                    Duration::from_secs(5).saturating_sub(at.elapsed())
+                };
+                if !wait.is_zero() {
+                    tokio::time::sleep(wait).await;
+                }
+                if let Ok(mut guard) = last.lock() {
+                    *guard = Instant::now();
+                }
+                match load_dash_blocking().await {
+                    Ok(data) => {
+                        if DASH_STAMP.load(Ordering::Relaxed) == dash_fingerprint(&data) {
+                            continue;
+                        }
+                        return Some((Message::DashLoaded(Ok(Box::new(data))), ()));
+                    }
+                    Err(error) => return Some((Message::DashLoaded(Err(error)), ())),
+                }
+            }
+        }
+    })
+}
+
+fn dash_watch_stream(watch: &DashWatch) -> impl futures::Stream<Item = Message> {
+    dash_stream(watch.last.clone())
+}
+
+fn messenger_snapshot(m: &Messenger) -> (u64, MessengerSync) {
+    let role = m.role().to_string();
+    let self_public = m.self_public().to_string();
+    let contacts = m.contacts();
+    let history = m.history();
+    let mut hasher = DefaultHasher::new();
+    role.hash(&mut hasher);
+    self_public.hash(&mut hasher);
+    for contact in &contacts {
+        contact.public.hash(&mut hasher);
+        contact.name.hash(&mut hasher);
+        contact.ip.hash(&mut hasher);
+        contact.online.hash(&mut hasher);
+        contact.is_host.hash(&mut hasher);
+        contact.port.hash(&mut hasher);
+    }
+    for message in &history {
+        message.id.hash(&mut hasher);
+        message.at.to_bits().hash(&mut hasher);
+        message.from.hash(&mut hasher);
+        message.from_name.hash(&mut hasher);
+        message.text.hash(&mut hasher);
+        message.mine.hash(&mut hasher);
+        message.kind.hash(&mut hasher);
+        message.file_name.hash(&mut hasher);
+        message.file_path.hash(&mut hasher);
+        message.file_sent.hash(&mut hasher);
+    }
+    (
+        hasher.finish(),
+        MessengerSync {
+            role,
+            self_public,
+            contacts,
+            history,
+        },
+    )
+}
+
+fn messenger_stream(
+    slot: Arc<Mutex<Option<Arc<Messenger>>>>,
+) -> impl futures::Stream<Item = Message> {
+    futures::stream::unfold(None::<u64>, move |mut last| {
+        let slot = slot.clone();
+        async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(900)).await;
+                let messenger = slot.lock().ok().and_then(|guard| guard.clone());
+                match messenger {
+                    Some(m) => {
+                        let (fingerprint, sync) = messenger_snapshot(&m);
+                        if last == Some(fingerprint) {
+                            continue;
+                        }
+                        last = Some(fingerprint);
+                        return Some((Message::MessengerSynced(Box::new(sync)), last));
+                    }
+                    None => return Some((Message::MessengerStopped, last)),
+                }
+            }
+        }
+    })
+}
+
+fn messenger_watch_stream(watch: &MessengerWatch) -> impl futures::Stream<Item = Message> {
+    messenger_stream(watch.slot.clone())
+}
+
+fn messenger_auto_stream(delay_ms: u64) -> impl futures::Stream<Item = Message> {
+    futures::stream::once(async move {
+        if delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+        Message::MessengerAutoStart
+    })
+}
+
+fn messenger_auto_sub(delay: &u64) -> impl futures::Stream<Item = Message> {
+    messenger_auto_stream(*delay)
+}
+
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let active = app.loading
-        || app.busy.is_some()
-        || app.refreshing
-        || app.toast.is_some()
-        || app.messenger_running
-        || app.messenger_starting
-        || app.router_check_busy;
-    let interval = if active { 250 } else { 5000 };
-    Subscription::batch([
-        Subscription::run(queue_stream),
-        iced::time::every(Duration::from_millis(interval)).map(|_| Message::Tick),
-    ])
+    let mut subscriptions = vec![Subscription::run(queue_stream)];
+    if app.dash_loaded && app.busy.is_none() {
+        subscriptions.push(Subscription::run_with(
+            DashWatch {
+                last: app.last_dash_refresh.clone(),
+            },
+            dash_watch_stream,
+        ));
+    }
+    if app.messenger_running {
+        subscriptions.push(Subscription::run_with(
+            MessengerWatch {
+                slot: app.messenger_slot.clone(),
+            },
+            messenger_watch_stream,
+        ));
+    }
+    let tunnel_active = app.snap.tunnel_up || app.guest_tunnel.up;
+    if tunnel_active
+        && app.dash_loaded
+        && app.settings.messenger_enabled
+        && !app.messenger_running
+        && !app.messenger_starting
+    {
+        let delay_ms = app
+            .last_messenger_attempt
+            .map(|at| {
+                Duration::from_secs(8)
+                    .saturating_sub(at.elapsed())
+                    .as_millis() as u64
+            })
+            .unwrap_or(0);
+        subscriptions.push(Subscription::run_with(delay_ms, messenger_auto_sub));
+    }
+    Subscription::batch(subscriptions)
 }
 
 fn window_icon() -> Option<iced::window::Icon> {
