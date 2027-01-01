@@ -166,6 +166,47 @@ pub fn default_route() -> (String, String) {
     }
 }
 
+fn linux_egress_route() -> (String, String) {
+    let (code, out) = run(&["ip", "-4", "route", "get", "1.1.1.1"], 3);
+    if code != 0 {
+        return (String::new(), String::new());
+    }
+    let mut iface = String::new();
+    let mut gateway = String::new();
+    let mut tokens = out.split_whitespace();
+    while let Some(token) = tokens.next() {
+        match token {
+            "dev" => {
+                if let Some(value) = tokens.next() {
+                    iface = value.to_string();
+                }
+            }
+            "via" => {
+                if let Some(value) = tokens.next() {
+                    gateway = value.to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    (iface, gateway)
+}
+
+/// The interface that actually carries traffic to the internet, including
+/// policy routing and device routes that `/proc/net/route` hides or ranks
+/// differently. Used for VPN detection, not for physical LAN discovery.
+pub fn egress_route() -> (String, String) {
+    if cfg!(windows) {
+        return windows_default_route();
+    }
+    let (iface, gateway) = linux_egress_route();
+    if iface.is_empty() {
+        default_route()
+    } else {
+        (iface, gateway)
+    }
+}
+
 fn udp_local_ip() -> String {
     for target in ["8.8.8.8:80", "1.1.1.1:80"] {
         if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
@@ -564,6 +605,9 @@ fn looks_like_vpn_iface(name: &str) -> bool {
         "xray",
         "torguard",
         "pia",
+        "foxhole",
+        "arman",
+        "lantern",
     ];
     PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
 }
@@ -578,11 +622,30 @@ fn is_ignored_vpn_iface(name: &str, own_iface: &str) -> bool {
         || lower.starts_with("dirin")
 }
 
+fn linux_iface_type(name: &str) -> Option<u32> {
+    fs::read_to_string(format!("/sys/class/net/{name}/type"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn linux_iface_is_tunnel(name: &str) -> bool {
+    if let Some(kind) = linux_iface_type(name) {
+        if kind != 1 && kind != 772 {
+            return true;
+        }
+    }
+    sysfs_iface_flags(name)
+        .map(|flags| flags & 0x10 != 0)
+        .unwrap_or(false)
+}
+
 /// Detect VPN/TUN interfaces that can hide the real public IP or break
 /// incoming WireGuard traffic. `own_iface` is Dirin's own tunnel and is ignored,
 /// along with the guest tunnel (`dirin-guest`) and any other `dirin*` interface.
 pub fn vpn_status(own_iface: &str) -> VpnStatus {
-    let (default_iface, _) = default_route();
+    let (default_iface, _) = egress_route();
     let mut found: Vec<String> = Vec::new();
     if cfg!(windows) {
         let script = "Get-NetAdapter -IncludeHidden | Where-Object { $_.Status -eq 'Up' -and ($_.Name -match 'VPN|WireGuard|TAP|TUN|OpenVPN|NordLynx|Proton|Tailscale|WARP|Mullvad|Amnezia|Outline' -or $_.InterfaceDescription -match 'VPN|WireGuard|TAP|TUN|OpenVPN|NordLynx|Proton|Tailscale|WARP|Mullvad|Amnezia|Outline') } | ForEach-Object { $_.Name }";
@@ -608,10 +671,10 @@ pub fn vpn_status(own_iface: &str) -> VpnStatus {
         if let Ok(entries) = fs::read_dir("/sys/class/net") {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if is_ignored_vpn_iface(&name, own_iface) {
+                if is_ignored_vpn_iface(&name, own_iface) || !interface_up(&name) {
                     continue;
                 }
-                if looks_like_vpn_iface(&name) {
+                if looks_like_vpn_iface(&name) || linux_iface_is_tunnel(&name) {
                     found.push(name);
                 }
             }
@@ -619,20 +682,29 @@ pub fn vpn_status(own_iface: &str) -> VpnStatus {
         let (code, out) = run(&["wg", "show", "interfaces"], 4);
         if code == 0 {
             for name in out.split_whitespace() {
-                if !is_ignored_vpn_iface(name, own_iface) && !found.iter().any(|f| f == name) {
-                    found.push(name.to_string());
+                if is_ignored_vpn_iface(name, own_iface)
+                    || !interface_up(name)
+                    || found.iter().any(|f| f == name)
+                {
+                    continue;
                 }
+                found.push(name.to_string());
             }
         }
     }
     found.sort();
     found.dedup();
+    let default_is_tunnel = if cfg!(windows) {
+        looks_like_vpn_iface(&default_iface)
+    } else {
+        looks_like_vpn_iface(&default_iface) || linux_iface_is_tunnel(&default_iface)
+    };
     let default_via_vpn = !default_iface.is_empty()
         && !is_ignored_vpn_iface(&default_iface, own_iface)
-        && (looks_like_vpn_iface(&default_iface)
-            || found.iter().any(|f| f.eq_ignore_ascii_case(&default_iface)));
+        && (default_is_tunnel || found.iter().any(|f| f.eq_ignore_ascii_case(&default_iface)));
     if default_via_vpn && !found.iter().any(|f| f == &default_iface) {
         found.push(default_iface.clone());
+        found.sort();
     }
     VpnStatus {
         active: !found.is_empty() || default_via_vpn,
@@ -664,17 +736,42 @@ fn wg_executable() -> String {
     "wg".to_string()
 }
 
+fn sysfs_iface_flags(iface: &str) -> Option<u32> {
+    let text = fs::read_to_string(format!("/sys/class/net/{iface}/flags")).ok()?;
+    let text = text.trim();
+    let hex = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    u32::from_str_radix(hex, 16).ok()
+}
+
+fn flags_show_up(flags: u32) -> bool {
+    flags & 0x1 != 0
+}
+
 pub fn tunnel_running(iface: &str) -> bool {
-    let (code, out) = run(&[&wg_executable(), "show", iface], 8);
-    if code == 0 && !out.trim().is_empty() {
-        return true;
+    let iface = iface.trim();
+    if iface.is_empty() {
+        return false;
     }
     if cfg!(windows) {
+        let (code, out) = run(&[&wg_executable(), "show", iface], 8);
+        if code == 0 && !out.trim().is_empty() {
+            return true;
+        }
         let service = format!("WireGuardTunnel${iface}");
         let (code, out) = run(&["sc", "query", &service], 8);
         return code == 0 && out.to_uppercase().contains("RUNNING");
     }
-    false
+    if !interface_up(iface) {
+        return false;
+    }
+    let (code, out) = run(&[&wg_executable(), "show", "interfaces"], 4);
+    if code != 0 {
+        return false;
+    }
+    out.split_whitespace().any(|name| name == iface) && !linux_local_ip(iface).is_empty()
 }
 
 pub fn interface_up(iface: &str) -> bool {
@@ -682,8 +779,18 @@ pub fn interface_up(iface: &str) -> bool {
         let (code, out) = run(&["netsh", "interface", "show", "interface"], 6);
         return code == 0 && out.contains(iface);
     }
-    let (code, _) = run(&["ip", "link", "show", "dev", iface], 6);
-    code == 0
+    if let Some(flags) = sysfs_iface_flags(iface) {
+        return flags_show_up(flags);
+    }
+    let (code, out) = run(&["ip", "-o", "link", "show", "dev", iface], 6);
+    if code != 0 {
+        return false;
+    }
+    out.split('<')
+        .nth(1)
+        .and_then(|rest| rest.split('>').next())
+        .map(|flags| flags.split(',').any(|flag| flag.trim() == "UP"))
+        .unwrap_or(false)
 }
 
 pub fn peer_handshake(iface: &str) -> Vec<Handshake> {
@@ -795,7 +902,15 @@ mod tests {
         assert!(looks_like_vpn_iface("wg0"));
         assert!(looks_like_vpn_iface("tun0"));
         assert!(looks_like_vpn_iface("Tailscale0"));
+        assert!(looks_like_vpn_iface("foxhole0"));
         assert!(!looks_like_vpn_iface("eth0"));
         assert!(!looks_like_vpn_iface("dirin0"));
+    }
+
+    #[test]
+    fn interface_flags_detect_up_state() {
+        assert!(flags_show_up(0x91));
+        assert!(!flags_show_up(0x90));
+        assert!(!flags_show_up(0));
     }
 }

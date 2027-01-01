@@ -814,38 +814,35 @@ fn dashboard<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     } else {
         format!(" ({})", app.snap.vpn.interfaces.join(", "))
     };
+    let vpn_route = if app.snap.vpn.default_via_vpn && !app.snap.vpn.default_iface.is_empty() {
+        format!(" · default route: {}", app.snap.vpn.default_iface)
+    } else {
+        String::new()
+    };
     let (vpn_title, vpn_body) = if app.snap.vpn.active {
         (
-            t(
-                app.lang,
-                "VPN may be on — turn it off for hosting",
-                "شاید VPN فعال باشد — برای میزبانی خاموشش کن",
-            ),
+            t(app.lang, "VPN detected", "VPN شناسایی شد"),
             t(
                 app.lang,
                 &format!(
-                    "Dirin saw a VPN/TUN-like interface{vpn_names}, but detection can be wrong, so this is only a possibility. A VPN can hide your real public IP, block incoming connections and break port forwarding. Turn any VPN off, then press Refresh IP."
+                    "Dirin noticed VPN/TUN-like interface{vpn_names}{vpn_route}. This is only what Dirin sees, not proof. If you use a VPN, you can turn it off yourself before hosting or refreshing the IP so your real public IP is used."
                 ),
                 &format!(
-                    "دیرین یک رابط شبیه VPN/تونل{vpn_names} دید، اما تشخیص ممکن است اشتباه باشد و این فقط یک احتمال است. VPN می‌تواند IP واقعی را پنهان کند، اتصال ورودی را ببندد و فوروارد پورت را خراب کند. هر VPN را خاموش کن و بعد «بررسی دوبارهٔ IP» را بزن."
+                    "دیرین رابط شبیه VPN/تونل{vpn_names}{vpn_route} دید. این فقط چیزی است که دیرین می‌بیند و قطعی نیست. اگر VPN داری، می‌توانی خودت قبل از میزبانی یا بررسی IP خاموشش کنی تا IP واقعی استفاده شود."
                 ),
             ),
         )
     } else {
         (
+            t(app.lang, "VPN detection", "تشخیص VPN"),
             t(
                 app.lang,
-                "VPN warning — make sure it is off",
-                "هشدار VPN — مطمئن شو خاموش است",
-            ),
-            t(
-                app.lang,
-                "No VPN interface was detected, but detection can miss a VPN or proxy. Even if it looks off, turn off any VPN before hosting or refreshing the IP so your real public IP is used and guests can connect.",
-                "هیچ رابط VPN شناسایی نشد، اما تشخیص ممکن است VPN یا پروکسی را از دست بدهد. حتی اگر خاموش به نظر می‌رسد، قبل از میزبانی یا بررسی دوبارهٔ IP هر VPN را خاموش کن تا IP واقعی استفاده شود و مهمان‌ها بتوانند وصل شوند.",
+                "No VPN/TUN-like interface was detected. This is only a hint and can miss a VPN or proxy; if you use a VPN, turn it off yourself before hosting or refreshing the IP so your real public IP is used.",
+                "هیچ رابط شبیه VPN/تونل شناسایی نشد. این فقط یک نشانه است و ممکن است VPN یا پروکسی را از دست بدهد؛ اگر VPN داری، خودت قبل از میزبانی یا بررسی IP خاموشش کن تا IP واقعی استفاده شود.",
             ),
         )
     };
-    col = col.push(banner(pal, BannerKind::Warn, vpn_title, vpn_body));
+    col = col.push(banner(pal, BannerKind::Info, vpn_title, vpn_body));
 
     let public_ip = if app.snap.public.ip.is_empty() {
         "—".to_string()
@@ -863,8 +860,8 @@ fn dashboard<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
     } else {
         t(
             app.lang,
-            "This must be your real home internet IP, not a VPN IP.",
-            "این باید IP واقعی اینترنت خانه باشد، نه IP یک VPN.",
+            "Your home internet IP. If a VPN is on, this may be the VPN address.",
+            "IP اینترنت خانهٔ تو. اگر VPN روشن باشد، ممکن است این آدرس VPN باشد.",
         )
     };
     let ip_card = stat_card(
@@ -875,8 +872,8 @@ fn dashboard<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
         public_hint,
         Some(t(
             app.lang,
-            "Your real home internet IP. Turn off any VPN before refreshing it. If this address is behind CGNAT, incoming connections need more than port forwarding.",
-            "IP واقعی اینترنت خانهٔ تو. قبل از بررسی دوباره، هر VPN را خاموش کن. اگر این آدرس پشت CGNAT باشد، اتصال ورودی به فوروارد پورت تنها کافی نیست.",
+            "Your home internet IP. If a VPN is on, refreshing may show the VPN address instead. If this address is behind CGNAT, incoming connections need more than port forwarding.",
+            "IP اینترنت خانهٔ تو. اگر VPN روشن باشد، بررسی دوباره ممکن است آدرس VPN را نشان دهد. اگر این آدرس پشت CGNAT باشد، اتصال ورودی به فوروارد پورت تنها کافی نیست.",
         )),
         Some((
             t(app.lang, "Refresh IP", "بررسی دوبارهٔ IP"),
@@ -995,8 +992,8 @@ fn dashboard<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
                     t(app.lang, "Public IP is not available yet", "هنوز IP عمومی آماده نیست"),
                     t(
                         app.lang,
-                        "Check your internet or turn off VPN, then press Refresh IP.",
-                        "اینترنت را بررسی کن یا VPN را خاموش کن و بعد «بررسی دوبارهٔ IP» را بزن."
+                        "Check your internet, then press Refresh IP.",
+                        "اینترنت را بررسی کن و بعد «بررسی دوبارهٔ IP» را بزن."
                     ),
                 )
             } else {
@@ -1517,11 +1514,17 @@ fn host_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
                     "The WireGuard tunnel is up and enabled people can connect.",
                     "تونل WireGuard بالاست و افراد فعال می‌توانند وصل شوند.",
                 )
-            } else {
+            } else if app.host_state.enabled_peers().is_empty() {
                 t(
                     app.lang,
                     "Add at least one person first. Starting hosting may ask for administrator approval to configure WireGuard and the firewall.",
                     "اول حداقل یک نفر اضافه کن. شروع میزبانی ممکن است برای تنظیم WireGuard و فایروال دسترسی مدیر بخواهد.",
+                )
+            } else {
+                t(
+                    app.lang,
+                    "The WireGuard tunnel is off. Start hosting to turn it on; it may ask for administrator approval.",
+                    "تونل WireGuard خاموش است. برای روشن کردنش «شروع میزبانی» را بزن؛ ممکن است دسترسی مدیر بخواهد.",
                 )
             },
         ),
@@ -2832,17 +2835,13 @@ fn diagnostics_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
                     pal,
                     "VPN".into(),
                     if app.snap.vpn.active {
-                        format!(
-                            "{} ({})",
-                            t(app.lang, "Maybe on", "شاید روشن"),
-                            app.snap.vpn.interfaces.join(", ")
-                        )
+                        let mut seen = app.snap.vpn.interfaces.join(", ");
+                        if app.snap.vpn.default_via_vpn && !app.snap.vpn.default_iface.is_empty() {
+                            seen = format!("{seen} · default route: {}", app.snap.vpn.default_iface);
+                        }
+                        format!("{} ({seen})", t(app.lang, "Detected", "شناسایی شد"))
                     } else {
-                        t(
-                            app.lang,
-                            "Maybe off — none detected",
-                            "شاید خاموش — شناسایی نشد",
-                        )
+                        t(app.lang, "None detected", "شناسایی نشد")
                     },
                 ),
             ]
@@ -2853,34 +2852,37 @@ fn diagnostics_page<'a>(app: &'a App, pal: &Palette) -> Element<'a, Message> {
                 } else {
                     format!(" ({})", app.snap.vpn.interfaces.join(", "))
                 };
+                let vpn_route = if app.snap.vpn.default_via_vpn
+                    && !app.snap.vpn.default_iface.is_empty()
+                {
+                    format!(" · default route: {}", app.snap.vpn.default_iface)
+                } else {
+                    String::new()
+                };
                 let (vpn_title, vpn_body) = if app.snap.vpn.active {
                     (
-                        t(app.lang, "VPN may be on", "شاید VPN فعال باشد"),
+                        t(app.lang, "VPN detected", "VPN شناسایی شد"),
                         t(
                             app.lang,
                             &format!(
-                                "Dirin saw a VPN-like interface{vpn_names}, but detection is not definitive. If a VPN is on, it can hide your real public IP and block incoming connections. Turn it off before hosting or refreshing the IP."
+                                "Dirin saw a VPN-like interface{vpn_names}{vpn_route}. This is only a hint, not proof. If a VPN is on, you can turn it off yourself before hosting or refreshing the IP so your real public IP is used."
                             ),
                             &format!(
-                                "دیرین یک رابط شبیه VPN{vpn_names} دید، اما تشخیص قطعی نیست. اگر VPN روشن باشد، می‌تواند IP واقعی را پنهان کند و اتصال ورودی را ببندد. قبل از میزبانی یا بررسی IP آن را خاموش کن."
+                                "دیرین یک رابط شبیه VPN{vpn_names}{vpn_route} دید. این فقط یک نشانه است، نه قطعی. اگر VPN روشن است، می‌توانی خودت قبل از میزبانی یا بررسی IP خاموشش کنی تا IP واقعی استفاده شود."
                             ),
                         ),
                     )
                 } else {
                     (
+                        t(app.lang, "VPN detection", "تشخیص VPN"),
                         t(
                             app.lang,
-                            "VPN warning — turn it off before hosting",
-                            "هشدار VPN — قبل از میزبانی خاموشش کن",
-                        ),
-                        t(
-                            app.lang,
-                            "No VPN interface was detected, but detection is not definitive and can miss a VPN or proxy. Even if it looks off, turn off any VPN before hosting or refreshing the IP.",
-                            "هیچ رابط VPN شناسایی نشد، اما تشخیص قطعی نیست و ممکن است VPN یا پروکسی را از دست بدهد. حتی اگر خاموش به نظر می‌رسد، قبل از میزبانی یا بررسی IP هر VPN را خاموش کن.",
+                            "No VPN-like interface was detected. Detection is only a hint and can miss a VPN or proxy; if you use a VPN, turn it off yourself before hosting or refreshing the IP so your real public IP is used.",
+                            "هیچ رابط شبیه VPN شناسایی نشد. تشخیص فقط یک نشانه است و ممکن است VPN یا پروکسی را از دست بدهد؛ اگر VPN داری، خودت قبل از میزبانی یا بررسی IP خاموشش کن تا IP واقعی استفاده شود.",
                         ),
                     )
                 };
-                banner(pal, BannerKind::Warn, vpn_title, vpn_body)
+                banner(pal, BannerKind::Info, vpn_title, vpn_body)
             },
         ]
         .spacing(11),

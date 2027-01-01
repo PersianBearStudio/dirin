@@ -242,9 +242,13 @@ fn dash_fingerprint(data: &DashData) -> u64 {
 }
 
 fn load_dash_data() -> Result<DashData, String> {
+    load_dash_data_with(false)
+}
+
+fn load_dash_data_with(want_root: bool) -> Result<DashData, String> {
     let mut settings = Settings::load();
     let mut host_state = State::load();
-    let snap = engine::snapshot(&mut settings, &mut host_state, false);
+    let snap = engine::snapshot(&mut settings, &mut host_state, want_root);
     let guest_profile = guest::load_profile();
     let guest_tunnel = guest::tunnel_state(&guest_profile);
     let firewall_manager = hostops::firewall_manager();
@@ -538,7 +542,14 @@ pub struct RouterOpenOutcome {
 #[derive(Debug, Clone)]
 pub struct IpRefreshPayload {
     pub result: engine::RefreshResult,
-    pub dash: DashData,
+    pub dash: Result<DashData, String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RefreshAllPayload {
+    pub ip: engine::RefreshResult,
+    pub dash: Result<DashData, String>,
+    pub probe_requested: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -573,11 +584,12 @@ pub enum Message {
     RefreshIp,
     DashLoaded(Result<Box<DashData>, String>),
     IpRefreshed(Box<IpRefreshPayload>),
+    AllRefreshed(Box<RefreshAllPayload>),
     HostStart,
     HostStop,
     HostDone {
         action: HostAction,
-        result: Result<(bool, String), String>,
+        result: Result<engine::ApplyResult, String>,
     },
     PeerNameChanged(String),
     PeerIpChanged(String),
@@ -1420,11 +1432,35 @@ impl App {
                 Task::none()
             }
             Message::RefreshAll => {
-                self.spawn_dash_refresh();
-                self.toast(
-                    t(self.lang, "Refreshing…", "در حال به‌روزرسانی…"),
-                    ToastKind::Info,
-                );
+                if self.busy.is_some() {
+                    return Task::none();
+                }
+                let want_root = self.root_probe.is_some() || self.page == Page::Diagnostics;
+                self.busy = Some(if want_root {
+                    t(
+                        self.lang,
+                        "Refreshing (administrator prompt may appear)…",
+                        "در حال به‌روزرسانی (ممکن است پنجرهٔ رمز مدیر بیاید)…",
+                    )
+                } else {
+                    t(self.lang, "Refreshing…", "در حال به‌روزرسانی…")
+                });
+                let queue = self.queue.clone();
+                std::thread::spawn(move || {
+                    let mut settings = Settings::load();
+                    let mut state = State::load();
+                    let ip = engine::refresh_public_ip(&mut settings, &mut state);
+                    let _ = hostops::firewall_manager_refresh();
+                    let dash = load_dash_data_with(want_root);
+                    push_message(
+                        &queue,
+                        Message::AllRefreshed(Box::new(RefreshAllPayload {
+                            ip,
+                            dash,
+                            probe_requested: want_root,
+                        })),
+                    );
+                });
                 Task::none()
             }
             Message::RefreshIp => {
@@ -1441,13 +1477,12 @@ impl App {
                     let mut settings = Settings::load();
                     let mut state = State::load();
                     let result = engine::refresh_public_ip(&mut settings, &mut state);
-                    let message = match load_dash_data() {
-                        Ok(dash) => {
-                            Message::IpRefreshed(Box::new(IpRefreshPayload { result, dash }))
-                        }
-                        Err(error) => Message::DashLoaded(Err(error)),
-                    };
-                    push_message(&queue, message);
+                    let _ = hostops::firewall_manager_refresh();
+                    let dash = load_dash_data();
+                    push_message(
+                        &queue,
+                        Message::IpRefreshed(Box::new(IpRefreshPayload { result, dash })),
+                    );
                 });
                 Task::none()
             }
@@ -1476,7 +1511,20 @@ impl App {
             Message::IpRefreshed(payload) => {
                 self.busy = None;
                 let result = payload.result;
-                self.apply_dash(payload.dash);
+                match payload.dash {
+                    Ok(dash) => self.apply_dash(dash),
+                    Err(error) => {
+                        self.toast(
+                            t(
+                                self.lang,
+                                &format!("Could not load status: {error}"),
+                                &format!("دریافت وضعیت ممکن نشد: {error}"),
+                            ),
+                            ToastKind::Bad,
+                        );
+                        return Task::none();
+                    }
+                }
                 if !result.ok {
                     let reason = tr_core(self.lang, &result.error);
                     self.toast(
@@ -1486,6 +1534,24 @@ impl App {
                             &format!("بررسی IP عمومی ناموفق بود: {reason}"),
                         ),
                         ToastKind::Bad,
+                    );
+                } else if result.endpoint_skipped {
+                    let names = if result.vpn_detected.is_empty() {
+                        "VPN".to_string()
+                    } else {
+                        result.vpn_detected.join(", ")
+                    };
+                    self.toast(
+                        t(
+                            self.lang,
+                            &format!(
+                                "VPN detected ({names}); the host address was not changed. Turn it off yourself if you want to use your real home IP."
+                            ),
+                            &format!(
+                                "VPN شناسایی شد ({names})؛ آدرس میزبان تغییر نکرد. اگر می‌خواهی IP واقعی خانه استفاده شود، خودت خاموشش کن."
+                            ),
+                        ),
+                        ToastKind::Info,
                     );
                 } else if result.changed {
                     self.toast(
@@ -1524,6 +1590,135 @@ impl App {
                 }
                 Task::none()
             }
+            Message::AllRefreshed(payload) => {
+                self.busy = None;
+                let ip = payload.ip;
+                match payload.dash {
+                    Ok(dash) => {
+                        if payload.probe_requested {
+                            self.root_probe = dash.snap.root.clone();
+                            self.root_error = dash.snap.root_error.clone();
+                        }
+                        self.apply_dash(dash);
+                    }
+                    Err(error) => {
+                        self.toast(
+                            t(
+                                self.lang,
+                                &format!("Could not load status: {error}"),
+                                &format!("دریافت وضعیت ممکن نشد: {error}"),
+                            ),
+                            ToastKind::Bad,
+                        );
+                        return Task::none();
+                    }
+                }
+                let probe_failed = payload.probe_requested
+                    && self.root_probe.is_none()
+                    && !self.root_error.is_empty();
+                let probe_note = if probe_failed {
+                    Some(tr_core(self.lang, &self.root_error))
+                } else {
+                    None
+                };
+                if ip.endpoint_skipped {
+                    let names = if ip.vpn_detected.is_empty() {
+                        "VPN".to_string()
+                    } else {
+                        ip.vpn_detected.join(", ")
+                    };
+                    let firewall_note = probe_note
+                        .as_ref()
+                        .map(|note| {
+                            t(
+                                self.lang,
+                                &format!(" Firewall check did not complete: {note}"),
+                                &format!(" بررسی فایروال کامل نشد: {note}"),
+                            )
+                        })
+                        .unwrap_or_default();
+                    self.toast(
+                        t(
+                            self.lang,
+                            &format!(
+                                "Refreshed. VPN detected ({names}); the host address was not changed. Turn it off yourself if you want to use your real home IP.{firewall_note}"
+                            ),
+                            &format!(
+                                "به‌روزرسانی انجام شد. VPN شناسایی شد ({names})؛ آدرس میزبان تغییر نکرد. اگر می‌خواهی IP واقعی خانه استفاده شود، خودت خاموشش کن.{firewall_note}"
+                            ),
+                        ),
+                        ToastKind::Info,
+                    );
+                } else if !ip.ok {
+                    let reason = tr_core(self.lang, &ip.error);
+                    let firewall_note = probe_note
+                        .as_ref()
+                        .map(|note| {
+                            t(
+                                self.lang,
+                                &format!(" Also firewall check did not complete: {note}"),
+                                &format!(" همچنین بررسی فایروال کامل نشد: {note}"),
+                            )
+                        })
+                        .unwrap_or_default();
+                    self.toast(
+                        t(
+                            self.lang,
+                            &format!("Refreshed, but public IP check failed: {reason}{firewall_note}"),
+                            &format!(
+                                "به‌روزرسانی انجام شد، اما بررسی IP عمومی ناموفق بود: {reason}{firewall_note}"
+                            ),
+                        ),
+                        ToastKind::Bad,
+                    );
+                } else if ip.changed {
+                    let firewall_note = probe_note
+                        .as_ref()
+                        .map(|note| {
+                            t(
+                                self.lang,
+                                &format!(" Firewall check did not complete: {note}"),
+                                &format!(" بررسی فایروال کامل نشد: {note}"),
+                            )
+                        })
+                        .unwrap_or_default();
+                    self.toast(
+                        t(
+                            self.lang,
+                            &format!(
+                                "Everything refreshed. Public IP updated to {}; configs and codes rebuilt.{firewall_note}",
+                                ip.new_ip
+                            ),
+                            &format!(
+                                "همه‌چیز به‌روز شد. IP عمومی روی {} تغییر کرد؛ کانفیگ‌ها و کدها دوباره ساخته شدند.{firewall_note}",
+                                ip.new_ip
+                            ),
+                        ),
+                        if probe_note.is_some() {
+                            ToastKind::Warn
+                        } else {
+                            ToastKind::Good
+                        },
+                    );
+                } else if let Some(note) = probe_note {
+                    self.toast(
+                        t(
+                            self.lang,
+                            &format!(
+                                "Everything refreshed, but firewall check did not complete: {note}"
+                            ),
+                            &format!("همه‌چیز به‌روز شد، اما بررسی فایروال کامل نشد: {note}"),
+                        ),
+                        ToastKind::Warn,
+                    );
+                } else {
+                    self.toast(
+                        t(self.lang, "Everything refreshed", "همه‌چیز به‌روز شد"),
+                        ToastKind::Good,
+                    );
+                }
+                Task::none()
+            }
             Message::HostStart => {
                 if self.busy.is_some() {
                     return Task::none();
@@ -1535,7 +1730,7 @@ impl App {
                 ));
                 let queue = self.queue.clone();
                 std::thread::spawn(move || {
-                    let result = (|| -> Result<(bool, String), String> {
+                    let result = (|| -> Result<engine::ApplyResult, String> {
                         let mut settings = Settings::load();
                         let mut host_state = State::load();
                         if !host_state.complete() {
@@ -1546,10 +1741,15 @@ impl App {
                             return Err("Add at least one person first".into());
                         }
                         let _ = engine::snapshot(&mut settings, &mut host_state, false);
+                        let was_enabled = settings.host_enabled;
                         settings.host_enabled = true;
                         settings.save();
                         let result = engine::apply(&mut settings, &mut host_state, true);
-                        Ok((result.ok, result.error))
+                        if !result.ok {
+                            settings.host_enabled = was_enabled;
+                            settings.save();
+                        }
+                        Ok(result)
                     })();
                     push_message(
                         &queue,
@@ -1572,29 +1772,41 @@ impl App {
             Message::HostDone { action, result } => {
                 self.busy = None;
                 match result {
-                    Ok((true, _)) => {
-                        if action == HostAction::Start {
-                            self.toast(
-                                t(self.lang, "Hosting is on", "میزبانی روشن شد"),
-                                ToastKind::Good,
-                            );
-                        } else {
-                            self.toast(
-                                t(self.lang, "Hosting stopped", "میزبانی متوقف شد"),
-                                ToastKind::Good,
-                            );
+                    Ok(apply) => {
+                        if let Some(probe) = apply.probe.clone() {
+                            self.root_probe = Some(probe.clone());
+                            self.root_error.clear();
+                            self.snap.root = Some(probe.clone());
+                            self.snap.root_error.clear();
+                            if !probe.firewall.is_empty() {
+                                self.firewall_manager = probe.firewall.clone();
+                            }
                         }
-                    }
-                    Ok((false, error)) => {
-                        let error = tr_core(self.lang, &error);
-                        self.toast(
-                            t(
-                                self.lang,
-                                &format!("Hosting failed: {error}"),
-                                &format!("میزبانی ناموفق بود: {error}"),
-                            ),
-                            ToastKind::Bad,
-                        );
+                        if apply.ok {
+                            if action == HostAction::Start {
+                                self.toast(
+                                    t(self.lang, "Hosting is on", "میزبانی روشن شد"),
+                                    ToastKind::Good,
+                                );
+                            } else {
+                                self.toast(
+                                    t(self.lang, "Hosting stopped", "میزبانی متوقف شد"),
+                                    ToastKind::Good,
+                                );
+                            }
+                        } else {
+                            let message = if apply.error.is_empty() {
+                                t(self.lang, "Hosting failed", "میزبانی ناموفق بود").to_string()
+                            } else {
+                                let error = tr_core(self.lang, &apply.error);
+                                t(
+                                    self.lang,
+                                    &format!("Hosting failed: {error}"),
+                                    &format!("میزبانی ناموفق بود: {error}"),
+                                )
+                            };
+                            self.toast(message, ToastKind::Bad);
+                        }
                     }
                     Err(error) => {
                         let error = tr_core(self.lang, &error);
@@ -2136,11 +2348,10 @@ impl App {
                         self.stop_messenger();
                         let queue = self.queue.clone();
                         std::thread::spawn(move || {
-                            let result = (|| -> Result<(bool, String), String> {
+                            let result = (|| -> Result<engine::ApplyResult, String> {
                                 let mut settings = Settings::load();
                                 let host_state = State::load();
-                                let result = engine::stop_hosting(&mut settings, &host_state);
-                                Ok((result.ok, result.error))
+                                Ok(engine::stop_hosting(&mut settings, &host_state))
                             })();
                             push_message(
                                 &queue,

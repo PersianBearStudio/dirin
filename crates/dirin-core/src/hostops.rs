@@ -302,6 +302,11 @@ pub fn firewall_manager() -> String {
             }
         }
     }
+    firewall_manager_refresh()
+}
+
+/// Re-detect the firewall manager and update the cache (used by full refresh).
+pub fn firewall_manager_refresh() -> String {
     let value = firewall_manager_uncached();
     if let Ok(mut guard) = FIREWALL_CACHE.lock() {
         *guard = Some((Instant::now(), value.clone()));
@@ -381,17 +386,22 @@ fn firewall_state(plan: &Plan) -> (String, bool, bool) {
     let port = plan.port.to_string();
     let manager = firewall_manager();
     if manager == "firewalld" {
-        let ttl = run_cmd(
-            &[
-                "firewall-cmd",
-                "--zone=public",
-                "--query-port",
-                &format!("{port}/udp"),
-            ],
-            15,
-        )
-        .0 == 0;
-        let forwarded = run_cmd(&["firewall-cmd", "--zone=dirin", "--query-forward"], 15).0 == 0;
+        let port_rule = format!("{port}/udp");
+        let (ttl, forwarded) = std::thread::scope(|scope| {
+            let ttl = scope.spawn(|| {
+                run_cmd(
+                    &["firewall-cmd", "--zone=public", "--query-port", &port_rule],
+                    15,
+                )
+                .0 == 0
+            });
+            let forwarded = scope
+                .spawn(|| run_cmd(&["firewall-cmd", "--zone=dirin", "--query-forward"], 15).0 == 0);
+            (
+                ttl.join().unwrap_or(false),
+                forwarded.join().unwrap_or(false),
+            )
+        });
         return (manager, ttl, forwarded);
     }
     if manager == "ufw" {
@@ -463,7 +473,6 @@ pub fn probe(plan: &Plan) -> Probe {
         let (_, out) = run_cmd(&["sc", "query", &service], 8);
         result.service_active = out.to_uppercase().contains("RUNNING");
         result.service_enabled = out.contains("AUTO_START");
-        result.interface_running = result.service_active;
     } else {
         if has_command("systemctl") {
             result.service_enabled = run_cmd(
@@ -474,10 +483,10 @@ pub fn probe(plan: &Plan) -> Probe {
             result.service_active =
                 run_cmd(&["systemctl", "is-active", &format!("wg-quick@{iface}")], 8).0 == 0;
         }
-        result.interface_running = run_cmd(&["ip", "link", "show", "dev", iface], 8).0 == 0;
         let (rc, out) = run_cmd(&["sysctl", "-n", "net.ipv4.ip_forward"], 15);
         result.ip_forward = rc == 0 && out.trim() == "1";
     }
+    result.interface_running = netinfo::tunnel_running(iface);
     let (manager, ttl, forwarded) = firewall_state(plan);
     result.firewall = manager;
     result.firewall_ttl = ttl;
@@ -533,6 +542,33 @@ fn user_home(user: &str) -> String {
     }
 }
 
+fn caller_user() -> String {
+    if let Ok(uid) = std::env::var("PKEXEC_UID") {
+        let uid = uid.trim();
+        if !uid.is_empty() && uid != "0" {
+            if let Ok(out) = Command::new("getent").args(["passwd", uid]).output() {
+                if out.status.success() {
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    if let Some(name) = text.trim().split(':').next() {
+                        if !name.is_empty() {
+                            return name.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for key in ["SUDO_USER", "USER"] {
+        if let Ok(value) = std::env::var(key) {
+            let value = value.trim();
+            if !value.is_empty() && value != "root" {
+                return value.to_string();
+            }
+        }
+    }
+    "root".into()
+}
+
 fn write_watcher(plan: &Plan) -> Step {
     if cfg!(windows) {
         return Step::new(
@@ -556,15 +592,36 @@ fn write_watcher(plan: &Plan) -> Step {
             .unwrap_or_else(|| Path::new("."))
             .join("dirin-helper")
     };
-    let user = std::env::var("SUDO_USER")
+    let user = caller_user();
+    let env_home = std::env::var("HOME")
         .ok()
-        .filter(|u| !u.trim().is_empty() && u != "root")
-        .or_else(|| std::env::var("USER").ok().filter(|u| !u.trim().is_empty()))
-        .unwrap_or_else(|| "root".into());
-    let home = user_home(&user);
-    let config_dir = format!("{home}/.config/dirin");
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let mut home = match env_home {
+        Some(value) if value != "/root" || user == "root" => value,
+        _ => user_home(&user),
+    };
+    let mut config_dir = format!("{home}/.config/dirin");
+    if let Ok(value) = std::env::var("DIRIN_CONFIG_DIR") {
+        let value = value.trim();
+        if !value.is_empty() {
+            config_dir = value.to_string();
+            let path = Path::new(&config_dir);
+            if path.file_name().map(|n| n == "dirin").unwrap_or(false)
+                && path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n == ".config")
+                    .unwrap_or(false)
+            {
+                if let Some(parent) = path.parent().and_then(|p| p.parent()) {
+                    home = parent.to_string_lossy().to_string();
+                }
+            }
+        }
+    }
     let service = format!(
-        "[Unit]\nDescription=Dirin public-IP watcher\nAfter=network-online.target\n\n[Service]\nType=oneshot\nUser={user}\nEnvironment=HOME={home}\nEnvironment=DIRIN_CONFIG_DIR={config_dir}\nExecStart={} watch\n",
+        "[Unit]\nDescription=Dirin public-IP watcher\nAfter=network-online.target\n\n[Service]\nType=oneshot\nUser=root\nEnvironment=HOME={home}\nEnvironment=DIRIN_CONFIG_DIR={config_dir}\nExecStart={} watch\n",
         helper.display()
     );
     let timer = "[Unit]\nDescription=Dirin public-IP watcher timer\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=5min\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n";
@@ -572,22 +629,69 @@ fn write_watcher(plan: &Plan) -> Step {
     let service_path = unit_dir.join("dirin-watch.service");
     let timer_path = unit_dir.join("dirin-watch.timer");
     if fs::read_to_string(&service_path).unwrap_or_default() != service {
-        let _ = fs::write(&service_path, service);
+        if let Err(err) = fs::write(&service_path, service) {
+            return Step::new(
+                "watcher",
+                false,
+                format!("Could not write {}: {err}", service_path.display()),
+                false,
+            );
+        }
         changed = true;
     }
     if fs::read_to_string(&timer_path).unwrap_or_default() != timer {
-        let _ = fs::write(&timer_path, timer);
+        if let Err(err) = fs::write(&timer_path, timer) {
+            return Step::new(
+                "watcher",
+                false,
+                format!("Could not write {}: {err}", timer_path.display()),
+                false,
+            );
+        }
         changed = true;
     }
     if changed {
-        run_cmd(&["systemctl", "daemon-reload"], 30);
+        let (rc, out) = run_cmd(&["systemctl", "daemon-reload"], 30);
+        if rc != 0 {
+            return Step::new(
+                "watcher",
+                false,
+                format!("systemctl daemon-reload failed: {}", out.trim()),
+                changed,
+            );
+        }
     }
     if run_cmd(&["systemctl", "is-enabled", "dirin-watch.timer"], 20).0 != 0 {
-        run_cmd(&["systemctl", "enable", "dirin-watch.timer"], 30);
+        let (rc, out) = run_cmd(&["systemctl", "enable", "dirin-watch.timer"], 30);
+        if rc != 0 {
+            return Step::new(
+                "watcher",
+                false,
+                format!("Could not enable dirin-watch.timer: {}", out.trim()),
+                changed,
+            );
+        }
         changed = true;
     }
     if changed {
-        run_cmd(&["systemctl", "restart", "dirin-watch.timer"], 30);
+        let (rc, out) = run_cmd(&["systemctl", "restart", "dirin-watch.timer"], 30);
+        if rc != 0 {
+            return Step::new(
+                "watcher",
+                false,
+                format!("Could not restart dirin-watch.timer: {}", out.trim()),
+                changed,
+            );
+        }
+    }
+    let enabled = run_cmd(&["systemctl", "is-enabled", "dirin-watch.timer"], 20).0 == 0;
+    if !enabled {
+        return Step::new(
+            "watcher",
+            false,
+            "dirin-watch.timer is not enabled",
+            changed,
+        );
     }
     let _ = plan;
     Step::new("watcher", true, "Background IP watching is active", changed)
@@ -1454,7 +1558,15 @@ pub fn fix(plan: &Plan) -> Vec<Step> {
         .map(|current| normalise(&current) != normalise(&desired))
         .unwrap_or(true);
     if changed {
-        let _ = paths::secure_write(&config, &desired);
+        if let Err(err) = paths::secure_write(&config, &desired) {
+            steps.push(Step::new(
+                "config",
+                false,
+                format!("Could not write {}: {err}", config.display()),
+                false,
+            ));
+            return steps;
+        }
     }
     steps.push(Step::new(
         "config",
@@ -1513,14 +1625,24 @@ pub fn fix(plan: &Plan) -> Vec<Step> {
     }
 
     let service = format!("wg-quick@{iface}");
-    let enabled = run_cmd(&["systemctl", "is-enabled", &service], 20).0 == 0;
+    let (enabled_rc, enabled_out) = run_cmd(&["systemctl", "is-enabled", &service], 20);
+    let enabled = enabled_rc == 0;
     if !enabled {
-        let _ = run_cmd(&["systemctl", "enable", &service], 60);
+        if enabled_out.contains("masked") {
+            let _ = run_cmd(&["systemctl", "unmask", &service], 30);
+        }
+        let (enable_rc, enable_out) = run_cmd(&["systemctl", "enable", &service], 60);
+        let enabled_now = run_cmd(&["systemctl", "is-enabled", &service], 20).0 == 0;
+        let ok = enable_rc == 0 && enabled_now;
         steps.push(Step::new(
             "service",
-            true,
-            format!("{service} enabled at boot"),
-            true,
+            ok,
+            if ok {
+                format!("{service} enabled at boot")
+            } else {
+                format!("Could not enable {service}: {}", enable_out.trim())
+            },
+            ok,
         ));
     } else {
         steps.push(Step::new(
@@ -1530,14 +1652,25 @@ pub fn fix(plan: &Plan) -> Vec<Step> {
             false,
         ));
     }
-    let active = run_cmd(&["systemctl", "is-active", &service], 20).0 == 0;
-    if changed || !active {
-        let (_, out) = run_cmd(&["systemctl", "restart", &service], 90);
-        let active = run_cmd(&["systemctl", "is-active", &service], 20).0 == 0;
+    let running = netinfo::tunnel_running(iface);
+    if changed || !running {
+        let (_, mut out) = run_cmd(&["systemctl", "restart", &service], 90);
+        let mut now_running = netinfo::tunnel_running(iface);
+        if !now_running {
+            let _ = run_cmd(&["systemctl", "stop", &service], 60);
+            let _ = run_cmd(&["systemctl", "reset-failed", &service], 20);
+            let (_, out2) = run_cmd(&["systemctl", "start", &service], 90);
+            if netinfo::tunnel_running(iface) {
+                now_running = true;
+                out = out2;
+            } else if !out2.trim().is_empty() {
+                out = out2;
+            }
+        }
         steps.push(Step::new(
             "tunnel",
-            active,
-            if active {
+            now_running,
+            if now_running {
                 "The tunnel is up".to_string()
             } else {
                 format!("Did not start: {}", out.trim())
@@ -1614,9 +1747,13 @@ pub fn stop(plan: &Plan) -> Vec<Step> {
     let service = format!("wg-quick@{iface}");
     let _ = run_cmd(&["systemctl", "disable", &service], 60);
     let (rc, out) = run_cmd(&["systemctl", "stop", &service], 90);
-    let active = run_cmd(&["systemctl", "is-active", &service], 20).0 == 0;
+    let mut running = netinfo::tunnel_running(iface);
+    if running {
+        let _ = run_cmd(&["wg-quick", "down", iface], 60);
+        running = netinfo::tunnel_running(iface);
+    }
     let enabled = run_cmd(&["systemctl", "is-enabled", &service], 20).0 == 0;
-    let off = !active && !enabled;
+    let off = !running && !enabled;
     steps.push(Step::new(
         "tunnel",
         off,

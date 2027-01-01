@@ -130,14 +130,25 @@ fn main() {
             let ok = steps.iter().all(|s| s.ok);
             let changed = steps.iter().any(|s| s.changed);
             let probe = hostops::probe(&plan);
-            emit(serde_json::json!({"ok": ok, "changed": changed, "steps": steps, "probe": probe}));
+            let error = steps
+                .iter()
+                .find(|s| !s.ok)
+                .map(|s| format!("{}: {}", s.name, s.message))
+                .unwrap_or_default();
+            emit(serde_json::json!({"ok": ok, "changed": changed, "steps": steps, "probe": probe, "error": error}));
         }
         "down" => {
             let Some(path) = args.get(1) else { fail("missing plan") };
             let plan = read_plan(path);
             let steps = hostops::stop(&plan);
             let ok = steps.iter().all(|s| s.ok);
-            emit(serde_json::json!({"ok": ok, "steps": steps}));
+            let probe = hostops::probe(&plan);
+            let error = steps
+                .iter()
+                .find(|s| !s.ok)
+                .map(|s| format!("{}: {}", s.name, s.message))
+                .unwrap_or_default();
+            emit(serde_json::json!({"ok": ok, "steps": steps, "probe": probe, "error": error}));
         }
         "guest-up" => {
             let Some(path) = args.get(1) else { fail("missing config path") };

@@ -115,6 +115,18 @@ pub fn secure_write(path: &Path, text: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
+    #[cfg(unix)]
+    let owner = {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path)
+            .ok()
+            .map(|meta| (meta.uid(), meta.gid()))
+            .or_else(|| {
+                path.parent()
+                    .and_then(|parent| fs::metadata(parent).ok())
+                    .map(|meta| (meta.uid(), meta.gid()))
+            })
+    };
     let tmp = path.with_file_name(format!(
         "{}.tmp",
         path.file_name()
@@ -126,6 +138,9 @@ pub fn secure_write(path: &Path, text: &str) -> io::Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        if let Some((uid, gid)) = owner {
+            let _ = std::os::unix::fs::chown(&tmp, Some(uid), Some(gid));
+        }
     }
     fs::rename(&tmp, path)?;
     Ok(())

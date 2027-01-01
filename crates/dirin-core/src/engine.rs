@@ -125,18 +125,18 @@ pub fn helper_path() -> Result<PathBuf, String> {
     ))
 }
 
-fn run_root_command(method: &str, base: &[String]) -> (i32, String) {
+fn run_root_command(method: &str, base: &[String], timeout: u64) -> (i32, String) {
     if method == "root" {
         let refs: Vec<&str> = base.iter().map(|s| s.as_str()).collect();
-        hostops::run_cmd(&refs, 180)
+        hostops::run_cmd(&refs, timeout)
     } else if method == "pkexec" {
         let mut cmd = vec!["pkexec"];
         cmd.extend(base.iter().map(|s| s.as_str()));
-        hostops::run_cmd(&cmd, 180)
+        hostops::run_cmd(&cmd, timeout)
     } else {
         let mut cmd = vec!["sudo", "-n"];
         cmd.extend(base.iter().map(|s| s.as_str()));
-        hostops::run_cmd(&cmd, 180)
+        hostops::run_cmd(&cmd, timeout)
     }
 }
 
@@ -175,12 +175,13 @@ pub fn run_root(action: &str, plan: &Plan) -> Result<RootResult, String> {
     let helper_str = helper.to_string_lossy().to_string();
     let plan_str = plan_path.to_string_lossy().to_string();
     let base = vec![helper_str, action.to_string(), plan_str];
-    let (mut code, mut out) = run_root_command(&method, &base);
+    let timeout = if action == "probe" { 60 } else { 180 };
+    let (mut code, mut out) = run_root_command(&method, &base, timeout);
     // If pkexec failed before reaching the helper (missing agent, cancelled
     // prompt, polkit unavailable), try passwordless sudo as a last resort.
     let mut used_method = method.clone();
     if method == "pkexec" && code != 0 && !out.contains("@@JSON@@") && command_exists("sudo") {
-        let (sudo_code, sudo_out) = run_root_command("sudo", &base);
+        let (sudo_code, sudo_out) = run_root_command("sudo", &base, timeout);
         if sudo_code == 0 || sudo_out.contains("@@JSON@@") {
             code = sudo_code;
             out = sudo_out;
@@ -330,12 +331,19 @@ pub fn refresh_endpoint(settings: &Settings, state: &mut State) -> bool {
     if !result.error.is_empty() {
         netinfo::log(&format!("Warning: {}", result.error));
     }
+    let vpn = netinfo::vpn_status(&settings.interface);
+    if vpn.default_via_vpn && !state.endpoint.is_empty() && state.endpoint != result.ip {
+        netinfo::log(&format!(
+            "Public IP {} looks like a VPN exit address; keeping {}",
+            result.ip, state.endpoint
+        ));
+        return false;
+    }
     if state.note_endpoint(&result.ip) {
         state.save();
         netinfo::log(&format!("Public IP changed: {}", result.ip));
         return true;
     }
-    let _ = settings;
     false
 }
 
@@ -350,10 +358,10 @@ pub fn snapshot(settings: &mut Settings, state: &mut State, want_root: bool) -> 
     }
     if !state.endpoint.is_empty() && !snap.public.ip.is_empty() && state.endpoint != snap.public.ip
     {
-        if snap.vpn.active {
+        if snap.vpn.default_via_vpn {
             // Never overwrite the real host address with a VPN/TUN exit address
-            // automatically. The UI shows a VPN warning; the user can refresh
-            // manually after turning the VPN off.
+            // automatically. The UI shows a VPN info banner; the user can
+            // refresh manually after turning the VPN off.
         } else if !snap.public.error.is_empty() {
             snap.endpoint_changed = true;
             snap.public.ip = state.endpoint.clone();
@@ -397,6 +405,12 @@ pub fn snapshot(settings: &mut Settings, state: &mut State, want_root: bool) -> 
             }
             Err(err) => snap.root_error = err,
         }
+    } else if want_root {
+        snap.root_error = if escalation_method().is_empty() {
+            "Neither pkexec nor sudo is available".into()
+        } else {
+            "not requested".into()
+        };
     } else {
         snap.root_error = "not requested".into();
     }
@@ -430,6 +444,16 @@ impl Default for ApplyResult {
             probe: None,
         }
     }
+}
+
+fn failure_message(root: &RootResult, steps: &[Step]) -> String {
+    let mut message = root.error();
+    if message.is_empty() || message == "failed" {
+        if let Some(step) = steps.iter().find(|step| !step.ok) {
+            message = format!("{}: {}", step.name, step.message);
+        }
+    }
+    message
 }
 
 pub fn apply(settings: &mut Settings, state: &mut State, build_bundle: bool) -> ApplyResult {
@@ -466,7 +490,7 @@ pub fn apply(settings: &mut Settings, state: &mut State, build_bundle: bool) -> 
                 }
             }
             if !result.ok {
-                result.error = root.error();
+                result.error = failure_message(&root, &result.steps);
             }
         }
         Err(err) => {
@@ -497,11 +521,14 @@ pub fn apply(settings: &mut Settings, state: &mut State, build_bundle: bool) -> 
 
 pub fn stop_hosting(settings: &mut Settings, state: &State) -> ApplyResult {
     let mut result = ApplyResult::default();
+    let was_enabled = settings.host_enabled;
     settings.host_enabled = false;
     settings.save();
     if escalation_method().is_empty() {
         result.ok = false;
         result.error = "No way to run as root on this system".into();
+        settings.host_enabled = was_enabled;
+        settings.save();
         return result;
     }
     match run_root("down", &plan_for(settings, state, &settings.lan_cidr())) {
@@ -512,14 +539,23 @@ pub fn stop_hosting(settings: &mut Settings, state: &State) -> ApplyResult {
                     result.steps = parsed;
                 }
             }
+            if let Some(probe) = root.payload.get("probe") {
+                if let Ok(parsed) = serde_json::from_value::<Probe>(probe.clone()) {
+                    result.probe = Some(parsed);
+                }
+            }
             if !result.ok {
-                result.error = root.error();
+                result.error = failure_message(&root, &result.steps);
             }
         }
         Err(err) => {
             result.ok = false;
             result.error = err;
         }
+    }
+    if !result.ok {
+        settings.host_enabled = was_enabled;
+        settings.save();
     }
     result
 }
@@ -556,6 +592,12 @@ pub struct RefreshResult {
     pub agree: usize,
     pub total: usize,
     pub votes: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub vpn_detected: Vec<String>,
+    #[serde(default)]
+    pub vpn_default: bool,
+    #[serde(default)]
+    pub endpoint_skipped: bool,
 }
 
 fn rebuild_bundle_if_present(settings: &Settings, state: &State) {
@@ -569,6 +611,7 @@ fn rebuild_bundle_if_present(settings: &Settings, state: &State) {
 pub fn refresh_public_ip(settings: &mut Settings, state: &mut State) -> RefreshResult {
     let local = netinfo::local_net_refresh();
     let address = netinfo::public_address_forced(&local.iface, 4);
+    let vpn = netinfo::vpn_status(&settings.interface);
     let mut out = RefreshResult {
         old_ip: state.endpoint.clone(),
         new_ip: address.ip.clone(),
@@ -576,6 +619,8 @@ pub fn refresh_public_ip(settings: &mut Settings, state: &mut State) -> RefreshR
         agree: address.agree(),
         total: address.total(),
         votes: address.votes.clone(),
+        vpn_detected: vpn.interfaces.clone(),
+        vpn_default: vpn.default_via_vpn,
         ..Default::default()
     };
     if address.ip.is_empty() {
@@ -585,10 +630,16 @@ pub fn refresh_public_ip(settings: &mut Settings, state: &mut State) -> RefreshR
         return out;
     }
     out.ok = true;
-    out.changed = state.note_endpoint(&address.ip);
-    if out.changed {
-        state.save();
-        netinfo::log(&format!("Public IP refreshed: {}", address.ip));
+    let skip_endpoint =
+        vpn.default_via_vpn && !state.endpoint.is_empty() && state.endpoint != address.ip;
+    if skip_endpoint {
+        out.endpoint_skipped = true;
+    } else {
+        out.changed = state.note_endpoint(&address.ip);
+        if out.changed {
+            state.save();
+            netinfo::log(&format!("Public IP refreshed: {}", address.ip));
+        }
     }
     state.write_configs(settings, "");
     rebuild_bundle_if_present(settings, state);
@@ -688,14 +739,29 @@ fn safe_name(peer: &Peer) -> String {
     }
 }
 
+#[cfg(unix)]
+fn path_owner(path: &std::path::Path) -> Option<(u32, u32)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).ok().map(|meta| (meta.uid(), meta.gid()))
+}
+
 /// Create `~/Dirin/` with one config per person and a D2 code file.
 pub fn build_client_bundle(settings: &Settings, state: &State) -> Result<PathBuf, String> {
     if state.endpoint.is_empty() {
         return Err("There is no public IP yet".into());
     }
     let out = paths::out_dir().join("Dirin-Client");
+    #[cfg(unix)]
+    let owner = path_owner(&out)
+        .or_else(|| path_owner(&paths::out_dir()))
+        .or_else(|| path_owner(&paths::config_dir()));
     let _ = fs::remove_dir_all(&out);
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    if let Some((uid, gid)) = owner {
+        let _ = std::os::unix::fs::chown(paths::out_dir(), Some(uid), Some(gid));
+        let _ = std::os::unix::fs::chown(&out, Some(uid), Some(gid));
+    }
     paths::secure_write(
         &out.join("dirin-host.conf"),
         &state.host_conf_text(settings),
@@ -709,7 +775,7 @@ pub fn build_client_bundle(settings: &Settings, state: &State) -> Result<PathBuf
         )
         .map_err(|e| e.to_string())?;
         let code = profile_code(settings, state, peer, "")?;
-        fs::write(out.join(format!("{name}-share-code.txt")), code + "\n")
+        paths::secure_write(&out.join(format!("{name}-share-code.txt")), &(code + "\n"))
             .map_err(|e| e.to_string())?;
     }
     if let Ok(code) = sharecode::encode(
@@ -718,7 +784,7 @@ pub fn build_client_bundle(settings: &Settings, state: &State) -> Result<PathBuf
         &state.host_public,
         state.enabled_peers().len(),
     ) {
-        let _ = fs::write(out.join("share-code.txt"), code + "\n");
+        let _ = paths::secure_write(&out.join("share-code.txt"), &(code + "\n"));
     }
     Ok(out)
 }
