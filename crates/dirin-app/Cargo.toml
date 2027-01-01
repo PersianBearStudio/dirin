@@ -21,7 +21,7 @@ futures = "0.3"
 tokio = { version = "1", features = ["time", "sync"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-iced = { version = "0.14", default-features = false, features = ["tiny-skia", "x11", "wayland", "crisp", "web-colors", "thread-pool", "tokio", "linux-theme-detection", "canvas", "image", "advanced-shaping"] }
+iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "x11", "wayland", "crisp", "web-colors", "thread-pool", "tokio", "linux-theme-detection", "canvas", "image", "advanced-shaping"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "web-colors", "thread-pool", "tokio", "canvas", "image", "advanced-shaping"] }
+iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "web-colors", "thread-pool", "tokio", "canvas", "image", "advanced-shaping"] }

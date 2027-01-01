@@ -222,7 +222,7 @@ impl Settings {
     }
 
     pub fn lan_cidr(&self) -> String {
-        let local = crate::netinfo::local_net();
+        let local = crate::netinfo::local_net_cached();
         if local.ip.is_empty() {
             return String::new();
         }

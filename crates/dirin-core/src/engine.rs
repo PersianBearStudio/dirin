@@ -341,7 +341,7 @@ pub fn refresh_endpoint(settings: &Settings, state: &mut State) -> bool {
 
 pub fn snapshot(settings: &mut Settings, state: &mut State, want_root: bool) -> Snapshot {
     let mut snap = Snapshot::default();
-    snap.local = netinfo::local_net();
+    snap.local = netinfo::local_net_refresh();
     snap.vpn = netinfo::vpn_status(&settings.interface);
     snap.lan_cidr = settings.lan_cidr();
     snap.public = public_ip(&snap.local.iface);
@@ -567,7 +567,7 @@ fn rebuild_bundle_if_present(settings: &Settings, state: &State) {
 /// Force a fresh public-IP lookup and update the host endpoint, WireGuard
 /// configs and (when present) the client bundle from the new address.
 pub fn refresh_public_ip(settings: &mut Settings, state: &mut State) -> RefreshResult {
-    let local = netinfo::local_net();
+    let local = netinfo::local_net_refresh();
     let address = netinfo::public_address_forced(&local.iface, 4);
     let mut out = RefreshResult {
         old_ip: state.endpoint.clone(),

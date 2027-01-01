@@ -299,6 +299,39 @@ pub fn local_net() -> LocalNet {
     }
 }
 
+static LOCAL_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(Instant, LocalNet)>>> =
+    std::sync::OnceLock::new();
+
+fn local_cache() -> &'static std::sync::Mutex<Option<(Instant, LocalNet)>> {
+    LOCAL_CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn store_local_net(net: &LocalNet) {
+    if let Ok(mut guard) = local_cache().lock() {
+        *guard = Some((Instant::now(), net.clone()));
+    }
+}
+
+/// Cached local network details for UI and hot paths. The background
+/// dashboard refresh updates this cache with `local_net_refresh`.
+pub fn local_net_cached() -> LocalNet {
+    if let Some((at, net)) = local_cache().lock().ok().and_then(|guard| guard.clone()) {
+        if at.elapsed() < Duration::from_secs(30) {
+            return net;
+        }
+    }
+    let net = local_net();
+    store_local_net(&net);
+    net
+}
+
+/// Fresh local network details, also refreshing the cache used by hot paths.
+pub fn local_net_refresh() -> LocalNet {
+    let net = local_net();
+    store_local_net(&net);
+    net
+}
+
 fn is_public_ipv4(value: &str) -> bool {
     let Ok(ip) = value.trim().parse::<Ipv4Addr>() else {
         return false;

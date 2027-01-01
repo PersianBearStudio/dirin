@@ -11,7 +11,6 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::Engine;
 use hmac::{Hmac, Mac};
-use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -77,33 +76,62 @@ fn b32_value(ch: char) -> Option<u8> {
 
 fn b32_encode(data: &[u8]) -> String {
     let chars = (data.len() * 8 + 4) / 5;
-    let mut number = BigUint::from_bytes_be(data);
-    let mask = BigUint::from(31u8);
-    let mut out = Vec::with_capacity(chars);
-    for _ in 0..chars {
-        let index = (&number & &mask).to_bytes_be();
-        let digit = *index.last().unwrap_or(&0) as usize;
-        out.push(ALPHABET[digit.min(31)] as char);
-        number >>= 5;
+    let total_bits = chars * 5;
+    let pad_bits = total_bits - data.len() * 8;
+    let mut out = String::with_capacity(chars);
+    for i in 0..chars {
+        let mut value = 0u8;
+        for bit in 0..5 {
+            let stream_pos = i * 5 + bit;
+            let bit_value = if stream_pos < pad_bits {
+                0
+            } else {
+                let data_pos = stream_pos - pad_bits;
+                let byte = data[data_pos / 8];
+                (byte >> (7 - (data_pos % 8))) & 1
+            };
+            value = (value << 1) | bit_value;
+        }
+        out.push(ALPHABET[value as usize] as char);
     }
-    out.iter().rev().collect()
+    out
 }
 
-fn b32_decode(text: &str, size: usize) -> Result<Vec<u8>, ShareCodeError> {
-    let mut number = BigUint::from(0u8);
+fn b32_decode_bits(text: &str, size: usize) -> Result<Vec<u8>, ShareCodeError> {
+    let mut digits = Vec::with_capacity(text.len());
     for ch in text.chars() {
         let Some(value) = b32_value(ch) else {
             return Err(err(format!("A wrong character was caught: {ch}")));
         };
-        number = (number << 5) | BigUint::from(value);
+        digits.push(value);
     }
-    let bytes = number.to_bytes_be();
+    let total_bits = digits.len() * 5;
+    let byte_len = (total_bits + 7) / 8;
+    let pad_bits = byte_len * 8 - total_bits;
+    let mut raw = vec![0u8; byte_len];
+    for (i, &digit) in digits.iter().enumerate() {
+        for bit in 0..5 {
+            if digit & (1 << (4 - bit)) == 0 {
+                continue;
+            }
+            let bit_pos = pad_bits + i * 5 + bit;
+            raw[bit_pos / 8] |= 1 << (7 - (bit_pos % 8));
+        }
+    }
+    let bytes: &[u8] = match raw.iter().position(|&byte| byte != 0) {
+        Some(start) => &raw[start..],
+        None => &[0],
+    };
     if bytes.len() > size {
         return Err(err("The code is too long; copy it again"));
     }
     let mut out = vec![0u8; size];
-    out[size - bytes.len()..].copy_from_slice(&bytes);
+    out[size - bytes.len()..].copy_from_slice(bytes);
     Ok(out)
+}
+
+fn b32_decode(text: &str, size: usize) -> Result<Vec<u8>, ShareCodeError> {
+    b32_decode_bits(text, size)
 }
 
 fn parse_ipv4(text: &str) -> Result<Ipv4Addr, ShareCodeError> {
@@ -446,21 +474,8 @@ fn truncate_utf8(value: &str, max: usize) -> &str {
 }
 
 fn b32_decode_any(text: &str) -> Result<Vec<u8>, ShareCodeError> {
-    let mut number = BigUint::from(0u8);
-    for ch in text.chars() {
-        let Some(value) = b32_value(ch) else {
-            return Err(err(format!("A wrong character was caught: {ch}")));
-        };
-        number = (number << 5) | BigUint::from(value);
-    }
     let size = text.chars().count() * 5 / 8;
-    let bytes = number.to_bytes_be();
-    if bytes.len() > size {
-        return Err(err("The code is too long; copy it again"));
-    }
-    let mut out = vec![0u8; size];
-    out[size - bytes.len()..].copy_from_slice(&bytes);
-    Ok(out)
+    b32_decode_bits(text, size)
 }
 
 fn profile_fits_v2(profile: &Profile) -> bool {
